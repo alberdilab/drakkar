@@ -1,8 +1,12 @@
 import argparse
 import csv
+import sys
 from pathlib import Path
 
 from Bio import Phylo
+
+# Biopython writes Newick recursively; deep GTDB backbone trees exceed the default limit of 1000.
+sys.setrecursionlimit(100000)
 
 
 def load_query_genomes(batchfile_path):

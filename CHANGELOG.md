@@ -4,9 +4,12 @@ This project tracks release notes here from this point forward.
 
 ## [Unreleased]
 
-### Added
+### Fixed
 
-- No unreleased changes yet.
+- ``gtdbtk_pruned_trees`` no longer fails with ``RecursionError`` on deep
+  GTDB backbone trees (e.g. thousands of MAGs). ``prune_gtdbtk_tree.py`` raises
+  the Python recursion limit, because Biopython writes Newick recursively and
+  the default limit of 1000 was too low.
 
 ## [2.6.10] - 2026-11-26
 
