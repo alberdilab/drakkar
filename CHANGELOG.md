@@ -6,6 +6,12 @@ This project tracks release notes here from this point forward.
 
 ### Added
 
+- No unreleased changes yet.
+
+## [2.6.11] - 2026-12-02
+
+### Added
+
 - `--rebuild-stale-annotations` for `annotating` and `complete`. When the
   annotation sources or the Drakkar version changed since the tables in the
   output directory were built, Drakkar deletes the affected per-MAG tables
