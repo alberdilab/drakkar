@@ -383,6 +383,11 @@ KEGG hierarchy JSON would simply drop every EC annotation without any warning.
 
 Use ``--skip-database-check`` to launch without this validation.
 
+A separate check guards against annotation tables built with different
+sources or a different Drakkar version. When it stops a run, rerun with
+``--rebuild-stale-annotations`` to delete the stale tables and rebuild them;
+see :ref:`annotation-staleness`.
+
 .. _cross-run-database-check:
 
 Cross-run consistency check

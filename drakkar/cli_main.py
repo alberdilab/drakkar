@@ -273,6 +273,7 @@ def main():
                 args.annotation_type,
                 __version__,
                 allow_change=getattr(args, "allow_annotation_change", False),
+                rebuild=getattr(args, "rebuild_stale_annotations", False),
             ):
                 return
 

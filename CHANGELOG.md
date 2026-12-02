@@ -4,6 +4,15 @@ This project tracks release notes here from this point forward.
 
 ## [Unreleased]
 
+### Added
+
+- `--rebuild-stale-annotations` for `annotating` and `complete`. When the
+  annotation sources or the Drakkar version changed since the tables in the
+  output directory were built, Drakkar deletes the affected per-MAG tables
+  (and their QC files) and merged tables, then rebuilds them, instead of
+  stopping and requiring a manual cleanup. Only the files the check lists are
+  removed. This lets a driver such as ehio recover with a single flag.
+
 ### Fixed
 
 - ``gtdbtk_pruned_trees`` no longer fails with ``RecursionError`` on deep

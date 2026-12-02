@@ -616,8 +616,28 @@ def stale_annotation_outputs(output_dir, levels):
     return matches
 
 
-def check_annotation_provenance(output_dir, annotation_type, version, allow_change=False):
-    """Block a run that would leave stale annotation tables in place."""
+def remove_stale_annotation_outputs(stale):
+    """Delete stale annotation tables and the QC files written beside them."""
+    removed = 0
+    for path in stale:
+        candidates = [Path(path)]
+        if path.endswith("_genes.tsv") or path.endswith("_clusters.tsv"):
+            candidates.append(Path(path[: -len(".tsv")] + ".qc.json"))
+        for candidate in candidates:
+            if candidate.is_file():
+                candidate.unlink()
+                removed += 1
+    return removed
+
+
+def check_annotation_provenance(
+    output_dir, annotation_type, version, allow_change=False, rebuild=False
+):
+    """Block a run that would leave stale annotation tables in place.
+
+    With ``rebuild``, the stale tables are deleted instead so Snakemake
+    rebuilds them with the current setup.
+    """
     manifest_path, manifest = read_annotation_manifest(output_dir)
     if not manifest:
         return True
@@ -634,6 +654,20 @@ def check_annotation_provenance(output_dir, annotation_type, version, allow_chan
         )
         for field, earlier, current in changes:
             print(f"  {field}: {earlier} -> {current}")
+        return True
+
+    if rebuild and not allow_change:
+        print(
+            f"{INFO}INFO:{RESET} The annotation setup changed since {manifest_path}:"
+        )
+        for field, earlier, current in changes:
+            print(f"  {field}: {earlier} -> {current}")
+        removed = remove_stale_annotation_outputs(stale)
+        print(
+            f"{INFO}Removed {removed} stale annotation file(s) because "
+            f"--rebuild-stale-annotations was given. They will be rebuilt with "
+            f"the current setup.{RESET}"
+        )
         return True
 
     label = "WARNING" if allow_change else "ERROR"
@@ -666,7 +700,7 @@ def check_annotation_provenance(output_dir, annotation_type, version, allow_chan
         )
     print("Snakemake reruns on file timestamps only, so these tables will not be rebuilt.")
     print("Choose one of:")
-    print("  - delete the tables listed above so they are rebuilt with the current setup")
+    print("  - rerun with --rebuild-stale-annotations to delete them and rebuild with the current setup")
     print("  - rerun with --allow-annotation-change to knowingly keep them as they are")
     return False
 

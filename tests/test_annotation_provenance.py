@@ -169,6 +169,24 @@ class AnnotationProvenanceTests(unittest.TestCase):
                 )
             )
 
+    def test_rebuild_removes_stale_tables_and_continues(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            write_output_dir(Path(tmpdir))
+            final = Path(tmpdir) / "annotating" / "final"
+            (final / "MAG_A_genes.qc.json").write_text("{}", encoding="utf-8")
+            self.assertTrue(
+                check_annotation_provenance(
+                    tmpdir,
+                    "kegg,cazy,pfam,virulence,amr,card,signalp,mobile",
+                    "2.6.0",
+                    rebuild=True,
+                )
+            )
+            self.assertEqual(stale_annotation_outputs(tmpdir, {"gene"}), [])
+            self.assertFalse((final / "MAG_A_genes.qc.json").exists())
+            # The fixture also changes the Drakkar version, which stales both levels.
+            self.assertFalse((final / "MAG_A_clusters.tsv").exists())
+
     def test_unreadable_manifest_does_not_block(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             annotating = Path(tmpdir) / "annotating"

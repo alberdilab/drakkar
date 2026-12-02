@@ -427,11 +427,33 @@ the source needs rebuilding.
 Drakkar therefore compares ``annotating/annotation_manifest.yaml`` against the
 run about to start and stops if the annotation sources or the Drakkar version
 differ while tables built with the earlier setup are still present. The message
-lists the affected tables. Either delete them so they are rebuilt, or pass
-``--allow-annotation-change`` to keep them as they are.
+lists the affected tables. Either pass ``--rebuild-stale-annotations`` to
+delete them (and their QC files) and rebuild them with the current setup, or
+pass ``--allow-annotation-change`` to keep them as they are.
 
-To rebuild gene annotations without discarding cluster annotations or the
-per-source searches that have not changed:
+``--rebuild-stale-annotations`` is the recommended way to continue. It removes
+only the files the check lists as stale, so nothing is deleted when the setup
+did not change and the flag can safely be passed on every run:
+
+- the per-MAG ``annotating/final/*_genes.tsv`` and ``*_clusters.tsv`` tables
+  that the changed sources feed, and their ``.qc.json`` files;
+- the merged ``gene_annotations.tsv.xz``, ``gifter_input.tsv.xz`` and
+  ``cluster_annotations.tsv.xz`` tables, at the same level.
+
+Per-source search results (``annotating/kegg/``, ``annotating/pfam/`` and so
+on) are never removed, so only the sources that actually changed are recomputed.
+A changed gene source invalidates only the gene tables, a changed cluster
+source only the cluster tables, and a Drakkar version change both.
+
+.. code-block:: console
+
+   $ drakkar annotating -o drakkar_output --annotation-type kegg,cazy,pfam --rebuild-stale-annotations
+
+If both ``--rebuild-stale-annotations`` and ``--allow-annotation-change`` are
+given, ``--allow-annotation-change`` wins and nothing is deleted.
+
+To do the same by hand, rebuilding gene annotations without discarding cluster
+annotations or the per-source searches that have not changed:
 
 .. code-block:: console
 

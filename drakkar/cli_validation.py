@@ -220,6 +220,12 @@ def add_database_check_arguments(parser):
         help="Continue even if the configured databases differ from the ones earlier runs in the output directory used.",
     )
     parser.add_argument(
+        "--rebuild-stale-annotations",
+        dest="rebuild_stale_annotations",
+        action="store_true",
+        help="If the annotation sources or the Drakkar version differ from the ones that built the annotation tables already in the output directory, delete the affected tables (and their QC files) and rebuild them with the current setup.",
+    )
+    parser.add_argument(
         "--allow-annotation-change",
         dest="allow_annotation_change",
         action="store_true",
