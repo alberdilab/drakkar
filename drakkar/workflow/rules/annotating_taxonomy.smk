@@ -81,6 +81,8 @@ rule gtdbtk:
         echo "INFO Using {params.db_key}: {params.db}"
         export GTDBTK_DATA_PATH="{params.db}"
         mkdir -p {params.tmpdir}
+        # gtdbtk 2.7.2 crashes if the top-level summary links from an earlier attempt exist
+        find {params.outdir} -maxdepth 1 -type l -name 'gtdbtk.*.summary.tsv' -delete
         gtdbtk classify_wf \
             --batchfile {input} \
             --out_dir {params.outdir} \

@@ -4,9 +4,11 @@ This project tracks release notes here from this point forward.
 
 ## [Unreleased]
 
-### Added
+### Fixed
 
-- No unreleased changes yet.
+- The `gtdbtk` rule removes stale top-level `gtdbtk.*.summary.tsv` symlinks
+  before running `classify_wf`. GTDB-Tk 2.7.2 crashes when they already exist,
+  which made every retry after a first partial attempt fail the same way.
 
 ## [2.6.11] - 2026-12-02
 
