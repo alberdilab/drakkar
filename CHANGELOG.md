@@ -4,7 +4,29 @@ This project tracks release notes here from this point forward.
 
 ## [Unreleased]
 
+### Added
+
+- No unreleased changes yet.
+
+## [2.6.12] - 2026-12-04
+
 ### Fixed
+
+- The `amrfinderplus` rule of `drakkar amr` no longer fails on the largest
+  assemblies. A single AMRFinderPlus run over more than about 1.2 million
+  Prodigal proteins made its blastp die with `error creating thread` /
+  `mdb_env_open: Cannot allocate memory` after using only ~5 GB of the memory
+  requested, so a larger `--memory-multiplier` could not help. Assemblies above
+  `amrfinder_chunk_threshold` proteins (default 1,200,000) are now run in
+  contig chunks of at most `amrfinder_chunk_proteins` proteins (default
+  250,000) and the tables are merged under one header; smaller assemblies run
+  exactly as before.
+- The failure report classifies blastp `error creating thread` and LMDB
+  `mdb_env_open` errors as a new `resource-limit` category instead of
+  `command-error` or `out-of-memory`, and a memory error from a job that used
+  under a quarter of its requested memory (per `sacct`) is reported the same
+  way. Its advice says not to raise `--memory-multiplier`. A job SLURM
+  reports as `OUT_OF_MEMORY` is unchanged.
 
 - The `gtdbtk` rule removes stale top-level `gtdbtk.*.summary.tsv` symlinks
   before running `classify_wf`. GTDB-Tk 2.7.2 crashes when they already exist,
