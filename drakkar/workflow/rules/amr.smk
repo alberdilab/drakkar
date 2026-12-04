@@ -11,6 +11,10 @@ GENOMAD_DB = config["GENOMAD_DB"]
 GENOMAD_MODULE = config["GENOMAD_MODULE"]
 GENOMAD_SPLITS = positive_config_int("genomad_splits", config.get("GENOMAD_SPLITS", 8))
 AMR_LOCUS_OVERLAP = float(config.get("locus_overlap", 0.8))
+# Assemblies with more Prodigal proteins than the threshold are run through
+# AMRFinderPlus in contig chunks of at most AMRFINDER_CHUNK_PROTEINS proteins.
+AMRFINDER_CHUNK_THRESHOLD = positive_config_int("amrfinder_chunk_threshold", 1200000)
+AMRFINDER_CHUNK_PROTEINS = positive_config_int("amrfinder_chunk_proteins", 250000)
 RGI_ALIGNMENT_TOOL = str(config.get("rgi_alignment_tool", "DIAMOND")).upper()
 GENOMAD_PRESET = str(config.get("genomad_preset", "default")).lower()
 DRAKKAR_VERSION = str(config.get("drakkar_version", "unknown"))
@@ -107,7 +111,8 @@ rule amrfinderplus:
         f"{OUTPUT_DIR}/amr/raw/amrfinder/{{assembly}}.tsv"
     params:
         database=AMRFINDER_DB,
-        organism=amrfinder_organism_flag
+        organism=amrfinder_organism_flag,
+        runner=f"{PACKAGE_DIR}/workflow/scripts/run_amrfinder.py"
     threads: 4
     conda:
         f"{PACKAGE_DIR}/workflow/envs/amr_amrfinder.yaml"
@@ -117,17 +122,20 @@ rule amrfinderplus:
     shell:
         r"""
         mkdir -p $(dirname {output:q})
-        amrfinder \
+        python {params.runner:q} \
             --nucleotide {input.assembly:q} \
             --protein {input.proteins:q} \
             --gff {input.gff:q} \
+            --output {output:q} \
+            --chunk-threshold {AMRFINDER_CHUNK_THRESHOLD} \
+            --chunk-proteins {AMRFINDER_CHUNK_PROTEINS} \
+            -- \
             --annotation_format standard \
             --database {params.database:q} \
             --threads {threads} \
             --print_node \
             --name {wildcards.assembly:q} \
-            {params.organism} \
-            --output {output:q}
+            {params.organism}
         """
 
 

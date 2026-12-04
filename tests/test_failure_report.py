@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import yaml
 
@@ -80,6 +81,16 @@ Error in rule singlem:
 
 Finished job 37.
 Exiting because a job execution failed. Look above for error message
+"""
+
+AMRFINDER_BLASTP_LOG = """Running blastp
+*** ERROR ***
+blastp -query SA000703.faa -db /tmp/amrfinder.XXXX/db/AMRProt.fa -num_threads 4 -mt_mode 1
+status = 65280
+Error: NCBI C++ Exception:
+    T0 "ncbithr.cpp", line 800: Error: (CThreadException::eRunError) ncbi::CThread::Run() - CThread::Run() -- error creating thread
+BLAST Database error: LMDB runtime error: mdb_env_open: Cannot allocate memory
+Error: (104.1) [blastp] On static data destruction, child thread(s) still running: 1
 """
 
 LOCAL_FAILURE_LOG = """Building DAG of jobs...
@@ -203,6 +214,77 @@ class FailureReportTests(unittest.TestCase):
             report = failures_module.build_failure_report(log_path)
 
             self.assertEqual(report["summary"]["verdict"], "rerun-with-more-resources")
+
+    def classify_amrfinder_failure(self, tmpdir, slurm_state, job_log_text, sacct_rows=None):
+        job_log = Path(tmpdir) / "job.log"
+        job_log.write_text(job_log_text, encoding="utf-8")
+        log_path = Path(tmpdir) / "run.log"
+        log_path.write_text(
+            "\n".join(
+                [
+                    "rule amrfinderplus:",
+                    "    jobid: 7",
+                    "    wildcards: assembly=SA000703",
+                    "    resources: mem_mb=448904, runtime=1252",
+                    "",
+                    "Error in rule amrfinderplus:",
+                    f"    message: SLURM-job '46723916' failed, SLURM status is: '{slurm_state}'.",
+                    "    jobid: 7",
+                    f"    log: {job_log} (check log file(s) for error details)",
+                    "    external_jobid: 46723916",
+                    "",
+                ]
+            ),
+            encoding="utf-8",
+        )
+        with mock.patch.object(
+            failures_module._benchmark, "query_sacct_for_jobs", return_value=sacct_rows
+        ):
+            return failures_module.build_failure_report(log_path)["rows"][0]
+
+    def test_blastp_thread_and_lmdb_errors_are_a_resource_limit_not_memory(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            row = self.classify_amrfinder_failure(tmpdir, "FAILED", AMRFINDER_BLASTP_LOG)
+
+            self.assertEqual(row["category"], "resource-limit")
+            self.assertEqual(row["resolution"], "fix")
+            self.assertNotIn("--memory-multiplier", row["reason"] + row["action"].replace(
+                "do not raise --memory-multiplier", ""))
+            self.assertIn("do not raise --memory-multiplier", row["action"])
+
+    def test_lmdb_error_alone_is_a_resource_limit(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            row = self.classify_amrfinder_failure(
+                tmpdir, "FAILED", "BLAST Database error: LMDB runtime error: mdb_env_open: Cannot allocate memory\n"
+            )
+
+            self.assertEqual(row["category"], "resource-limit")
+
+    def test_real_slurm_oom_state_still_recommends_more_memory(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            row = self.classify_amrfinder_failure(tmpdir, "OUT_OF_MEMORY", AMRFINDER_BLASTP_LOG)
+
+            self.assertEqual(row["category"], "out-of-memory")
+            self.assertIn("--memory-multiplier", row["action"])
+
+    def test_text_only_memory_hint_with_ample_request_is_a_resource_limit(self) -> None:
+        sacct = {"46723916": {"max_rss_mb": 5000.0, "req_mem_mb": 448904.0}}
+        with tempfile.TemporaryDirectory() as tmpdir:
+            row = self.classify_amrfinder_failure(
+                tmpdir, "FAILED", "std::bad_alloc\n", sacct_rows=sacct
+            )
+
+            self.assertEqual(row["category"], "resource-limit")
+            self.assertIn("used 5000 MB of the 448904 MB", row["detail"])
+
+    def test_text_only_memory_hint_close_to_request_stays_out_of_memory(self) -> None:
+        sacct = {"46723916": {"max_rss_mb": 40000.0, "req_mem_mb": 48000.0}}
+        with tempfile.TemporaryDirectory() as tmpdir:
+            row = self.classify_amrfinder_failure(
+                tmpdir, "FAILED", "std::bad_alloc\n", sacct_rows=sacct
+            )
+
+            self.assertEqual(row["category"], "out-of-memory")
 
     def test_local_failures_use_preceding_stderr_and_report_workflow_errors(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

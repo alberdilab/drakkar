@@ -41,7 +41,8 @@ class AmrWorkflowTests(unittest.TestCase):
     def test_rules_call_all_three_tools_and_declare_plasmid_and_virus_outputs(self):
         rules = (ROOT / "drakkar/workflow/rules/amr.smk").read_text(encoding="utf-8")
         snakefile = (ROOT / "drakkar/workflow/Snakefile").read_text(encoding="utf-8")
-        self.assertIn("amrfinder \\", rules)
+        self.assertIn("run_amrfinder.py", rules)
+        self.assertIn("--chunk-threshold", rules)
         self.assertIn("rgi main \\", rules)
         self.assertIn("genomad end-to-end \\", rules)
         self.assertIn("_plasmid_summary.tsv", rules)

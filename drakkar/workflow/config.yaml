@@ -58,6 +58,12 @@ AMR_DB: "/maps/projects/alberdilab/data/databases/drakkar/amr/2026-08-07.1"
 # individual database commands. AMRFINDER_DB points to an AMRFinderPlus runtime
 # database; CARD_DB points to a release containing RGI's `localDB` directory.
 AMRFINDER_DB: "/maps/projects/alberdilab/data/databases/drakkar/amrfinderplus/2026-08-07.1"
+# AMRFinderPlus runs in contig chunks when an assembly has more Prodigal proteins
+# than amrfinder_chunk_threshold (blastp fails on very large protein sets); each
+# chunk holds at most amrfinder_chunk_proteins proteins. Smaller assemblies are
+# run in one piece.
+amrfinder_chunk_threshold: 1200000
+amrfinder_chunk_proteins: 250000
 CARD_DB: "/maps/projects/alberdilab/data/databases/drakkar/card/4.0.2"
 PFAM_DB: "/maps/projects/alberdilab/data/databases/drakkar/pfam/Pfam38.2"
 # Full NCBIfam/PGAP HMM collection. This is opt-in through

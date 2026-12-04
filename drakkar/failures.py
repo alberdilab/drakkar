@@ -5,6 +5,7 @@ from collections import Counter, deque
 from datetime import datetime, timezone
 from pathlib import Path
 
+from drakkar import benchmark as _benchmark
 from drakkar.benchmark import write_tsv
 from drakkar.cli_context import ERROR, INFO, RESET
 from drakkar.output import print, section
@@ -49,6 +50,13 @@ FAILURE_CATEGORIES = {
         "the job was killed after exceeding its memory allocation",
         "Relaunch the same drakkar command with a larger --memory-multiplier (e.g. --memory-multiplier 2).",
         "scale",
+    ),
+    "resource-limit": (
+        "resource-limit",
+        "the tool hit a process or system limit (threads, memory mappings or address space) while memory itself was not exhausted",
+        "More memory will not help, so do not raise --memory-multiplier. Reduce the input handed to the tool in one go, "
+        "or lower its thread count, then relaunch; see the job log for the failing call.",
+        "fix",
     ),
     "node-failure": (
         "node-failure",
@@ -164,6 +172,17 @@ OOM_HINT_RE = re.compile(
     r"cannot allocate memory|killed by signal 9",
     re.IGNORECASE,
 )
+# A process limit (thread creation, memory mappings, address space) is reported with
+# the same "cannot allocate memory" wording as a real shortage, so look for the
+# specific signatures first. Raising the memory request does not cure these.
+LIMIT_HINT_RE = re.compile(
+    r"error creating thread|can't start new thread|unable to create (?:new )?thread|"
+    r"pthread_create|mdb_env_open",
+    re.IGNORECASE,
+)
+# A text-only memory hint is reclassified as a limit when the job asked for at
+# least this many times the memory its steps actually used.
+MEMORY_REQUEST_SLACK = 4
 TIMEOUT_HINT_RE = re.compile(r"due to time limit|time limit exceeded", re.IGNORECASE)
 STORAGE_HINT_RE = re.compile(r"no space left on device|disk quota exceeded", re.IGNORECASE)
 
@@ -438,6 +457,8 @@ def read_job_log_details(job_logs, max_lines=400):
             continue
 
         text = "\n".join(lines)
+        if LIMIT_HINT_RE.search(text):
+            hints.add("resource-limit")
         if OOM_HINT_RE.search(text):
             hints.add("out-of-memory")
         if TIMEOUT_HINT_RE.search(text):
@@ -473,7 +494,11 @@ def classify_failure(failure, hints=None):
     shell = str(failure.get("fields", {}).get("shell", ""))
     combined = f"{message}\n{shell}"
 
-    if "out-of-memory" in hints or state.startswith("OUT_OF_MEMORY") or "OUT_OF_ME" in state:
+    if state.startswith("OUT_OF_MEMORY") or "OUT_OF_ME" in state:
+        return "out-of-memory"
+    if "resource-limit" in hints:
+        return "resource-limit"
+    if "out-of-memory" in hints:
         return "out-of-memory"
     if state.startswith("TIMEOUT") or "timeout" in hints or "DUE TO TIME LIMIT" in message.upper():
         return "timeout"
@@ -515,6 +540,28 @@ def resource_detail(failure, category):
         return f"SLURM reported state {state}"
     return ""
 
+def memory_request_far_above_usage(failure):
+    """Return a detail string when sacct shows the job used a fraction of its request.
+
+    Only called for a text-only memory hint (SLURM did not report OUT_OF_MEMORY),
+    where a larger --memory-multiplier would be advice the data contradicts.
+    """
+    jobid = str(failure.get("external_jobid") or "").strip()
+    if not jobid:
+        return ""
+    try:
+        rows = _benchmark.query_sacct_for_jobs([jobid])
+    except Exception:
+        return ""
+    row = (rows or {}).get(jobid) or {}
+    used, requested = row.get("max_rss_mb"), row.get("req_mem_mb")
+    if not used or not requested or requested < MEMORY_REQUEST_SLACK * used:
+        return ""
+    return (
+        f"memory error reported, but the job used {used:.0f} MB of the "
+        f"{requested:.0f} MB it requested"
+    )
+
 def failure_target(failure):
     values = parse_wildcard_values(failure.get("wildcards", ""))
     if values:
@@ -549,7 +596,16 @@ def build_failure_groups(failures, read_job_logs=True):
         if read_job_logs:
             detail, excerpt, hints = read_job_log_details(last.get("job_logs") or [])
         category = classify_failure(last, hints)
-        resource_text = resource_detail(last, category)
+        limit_text = ""
+        if (
+            category == "out-of-memory"
+            and read_job_logs
+            and not str(last.get("slurm_state", "")).upper().startswith("OUT_OF_MEMORY")
+        ):
+            limit_text = memory_request_far_above_usage(last)
+            if limit_text:
+                category = "resource-limit"
+        resource_text = limit_text or resource_detail(last, category)
         if resource_text:
             detail = resource_text
         if not detail:
