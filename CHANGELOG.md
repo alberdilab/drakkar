@@ -8,6 +8,17 @@ This project tracks release notes here from this point forward.
 
 - No unreleased changes yet.
 
+## [2.6.13] - 2026-12-05
+
+### Fixed
+
+- The `amrfinderplus` rule of `drakkar amr` no longer fails with
+  `"\\" cannot be a positional parameter` when an assembly has no organism
+  set. The empty `{params.organism}` line left a bare continuation backslash
+  at the end of the shell command, which was passed to `run_amrfinder.py` and
+  on to `amrfinder` as an argument. The organism flag now sits on the `--name`
+  line.
+
 ## [2.6.12] - 2026-12-04
 
 ### Fixed
