@@ -134,8 +134,7 @@ rule amrfinderplus:
             --database {params.database:q} \
             --threads {threads} \
             --print_node \
-            --name {wildcards.assembly:q} \
-            {params.organism}
+            --name {wildcards.assembly:q} {params.organism}
         """
 
 

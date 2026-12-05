@@ -81,6 +81,15 @@ class AmrWorkflowTests(unittest.TestCase):
             args = type("Args", (), {})()
             self.assertEqual(len(module_requirements("amr", args, config)), 3)
 
+    def test_amrfinderplus_shell_does_not_end_in_a_continuation_backslash(self):
+        # An empty trailing {params.organism} line leaves a bare backslash that
+        # Snakemake passes to run_amrfinder.py, and so to amrfinder, as an argument.
+        rules = (ROOT / "drakkar/workflow/rules/amr.smk").read_text(encoding="utf-8")
+        block = rules.split("rule amrfinderplus:")[1].split("\nrule ")[0]
+        shell = block.split('shell:')[1].split('"""')[1]
+        rendered = shell.replace("{params.organism}", "").strip()
+        self.assertFalse(rendered.endswith("\\"), rendered[-60:])
+
     def test_database_installer_prepares_amrfinderplus_and_card_for_runtime_use(self):
         rules = (ROOT / "drakkar/workflow/rules/databases.smk").read_text(encoding="utf-8")
         self.assertIn('if DATABASE_NAME == "amrfinderplus":', rules)
