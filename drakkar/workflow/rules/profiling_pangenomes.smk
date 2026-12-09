@@ -13,6 +13,15 @@ PG_MMSEQS_MODULE = str(config["MMSEQS2_MODULE"])
 PG_MIN_GENOMES = int(config.get("PANGENOME_MIN_GENOMES", 5))
 PG_BATCH_SIZE = int(config.get("PANGENOME_BATCH_GENOMES", 60))
 
+# Fixed paths of the checkpoint tables and of the optional quality table. The
+# shell blocks use these through params, never through named lookups of
+# checkpoint-dependent inputs: inside the Slurm job's own Snakemake process
+# those inputs are still unresolved (<TBD>) and named lookups can misresolve.
+PG_CLUSTERS_TSV = f"{OUTPUT_DIR}/profiling_pangenomes/clusters.tsv"
+PG_BATCHES_TSV = f"{OUTPUT_DIR}/profiling_pangenomes/batches.tsv"
+PG_METADATA = f"{OUTPUT_DIR}/cataloging/final/all_bin_metadata.csv"
+PG_METADATA_ARG = "--metadata " + shlex.quote(PG_METADATA) if (QUALITY_FILE or not IGNORE_QUALITY) else ""
+
 
 def pg_enabled(key):
     return str(config.get(key, True)).strip().lower() in ("true", "1", "yes", "on")
@@ -129,10 +138,10 @@ checkpoint pg_clusters:
 
 rule pg_families_batch:
     input:
-        clusters=lambda wildcards: pg_checkpoint(wildcards).clusters,
-        batches=lambda wildcards: pg_checkpoint(wildcards).batches,
+        clusters=PG_CLUSTERS_TSV,
+        batches=PG_BATCHES_TSV,
         proteins=pg_batch_proteins,
-        metadata=lambda wildcards: f"{OUTPUT_DIR}/cataloging/final/all_bin_metadata.csv" if (QUALITY_FILE or not IGNORE_QUALITY) else []
+        metadata=PG_METADATA if PG_METADATA_ARG else []
     output: f"{OUTPUT_DIR}/profiling_pangenomes/batches/{{batch}}.done"
     wildcard_constraints: batch="B[0-9]+"
     log: f"{OUTPUT_DIR}/profiling_pangenomes/logs/batch_{{batch}}.log"
@@ -141,7 +150,9 @@ rule pg_families_batch:
         script=f"{PACKAGE_DIR}/workflow/scripts/pg_run_batch.py",
         prodigal=f"{OUTPUT_DIR}/profiling_pangenomes/prodigal",
         clusters=f"{OUTPUT_DIR}/profiling_pangenomes/clusters",
-        metadata=lambda wildcards, input: "--metadata " + shlex.quote(str(input.metadata)) if input.metadata else "",
+        clusters_table=PG_CLUSTERS_TSV,
+        batches_table=PG_BATCHES_TSV,
+        metadata=PG_METADATA_ARG,
         options=' '.join('--' + key + ' ' + shlex.quote(str(config.get(config_key, default))) for key, config_key, default in [('identity','PANGENOME_IDENTITY',.8), ('coverage','PANGENOME_COVERAGE',.8), ('cov-mode','PANGENOME_COV_MODE',0), ('sensitivity','PANGENOME_SENSITIVITY',7.5), ('core','PANGENOME_CORE',.95), ('softcore','PANGENOME_SOFTCORE',.9), ('shell','PANGENOME_SHELL',.15), ('core-alpha','PANGENOME_CORE_ALPHA',.05), ('min-genomes','PANGENOME_MIN_GENOMES',5)]) + ' ' + ' '.join('--' + name for name, key in [('merge-fragments','PANGENOME_MERGE_FRAGMENTS'), ('split-paralogs','PANGENOME_SPLIT_PARALOGS'), ('flag-contamination','PANGENOME_FLAG_CONTAMINATION')] if pg_enabled(key))
     threads: 8
     resources:
@@ -153,15 +164,15 @@ rule pg_families_batch:
         mkdir -p $(dirname {log:q})
         module purge
         module load {params.module}
-        ${{CONDA_PREFIX}}/bin/python {params.script:q} --clusters {input.clusters:q} --batches {input.batches:q} --batch {wildcards.batch:q} --prodigal {params.prodigal:q} {params.metadata} --memory-mb {resources.mem_mb} --output {params.clusters:q} --done {output:q} --threads {threads} {params.options} > {log:q} 2>&1
+        ${{CONDA_PREFIX}}/bin/python {params.script:q} --clusters {params.clusters_table:q} --batches {params.batches_table:q} --batch {wildcards.batch:q} --prodigal {params.prodigal:q} {params.metadata} --memory-mb {resources.mem_mb} --output {params.clusters:q} --done {output:q} --threads {threads} {params.options} > {log:q} 2>&1
         """
 
 
 rule pg_aggregate:
     input:
-        clusters=lambda wildcards: pg_checkpoint(wildcards).clusters,
+        clusters=PG_CLUSTERS_TSV,
         batches=pg_batches,
-        metadata=lambda wildcards: f"{OUTPUT_DIR}/cataloging/final/all_bin_metadata.csv" if (QUALITY_FILE or not IGNORE_QUALITY) else []
+        metadata=PG_METADATA if PG_METADATA_ARG else []
     output:
         families=f"{OUTPUT_DIR}/profiling_pangenomes/final/families.tsv.xz",
         summary=f"{OUTPUT_DIR}/profiling_pangenomes/final/summary.tsv",
@@ -171,7 +182,8 @@ rule pg_aggregate:
         script=f"{PACKAGE_DIR}/workflow/scripts/pg_aggregate.py",
         clusters=f"{OUTPUT_DIR}/profiling_pangenomes/clusters",
         out=f"{OUTPUT_DIR}/profiling_pangenomes/final",
-        metadata=lambda wildcards, input: "--metadata " + shlex.quote(str(input.metadata)) if input.metadata else "",
+        clusters_table=PG_CLUSTERS_TSV,
+        metadata=PG_METADATA_ARG,
         min_genomes=PG_MIN_GENOMES
     threads: 1
     resources:
@@ -181,5 +193,5 @@ rule pg_aggregate:
     shell:
         """
         mkdir -p $(dirname {log:q})
-        ${{CONDA_PREFIX}}/bin/python {params.script:q} --clusters {input.clusters:q} --input {params.clusters:q} --output {params.out:q} --min-genomes {params.min_genomes} {params.metadata} > {log:q} 2>&1
+        ${{CONDA_PREFIX}}/bin/python {params.script:q} --clusters {params.clusters_table:q} --input {params.clusters:q} --output {params.out:q} --min-genomes {params.min_genomes} {params.metadata} > {log:q} 2>&1
         """

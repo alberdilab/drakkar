@@ -25,3 +25,15 @@ class WorkflowTest(unittest.TestCase):
             names.extend(n for n in re.findall(r'^\s*(?:rule|checkpoint)\s+(\w+)\s*:', path.read_text(), re.M) if n != 'all')
         pg_names = [name for name in names if name.startswith('pg_')]
         self.assertEqual(len(pg_names), len(set(pg_names)))
+
+    def test_shells_do_not_look_up_checkpoint_inputs_by_name(self):
+        # In a Slurm job's own Snakemake process the checkpoint-dependent inputs
+        # are still unresolved (<TBD>) and named lookups misresolved: the batch
+        # job received clusters.tsv for --batches. Shell blocks must use params.
+        workflow = (ROOT/'rules/profiling_pangenomes.smk').read_text()
+        for name in ('pg_families_batch', 'pg_aggregate'):
+            block = re.search(rf'^rule {name}:.*?(?=^rule |\Z)', workflow, re.M | re.S).group(0)
+            shell = block.split('shell:', 1)[1]
+            self.assertNotRegex(shell, r'\{input\.')
+            self.assertNotIn('input.metadata', block)
+        self.assertIn('--batches {params.batches_table:q}', workflow)
