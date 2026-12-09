@@ -1,5 +1,6 @@
 import argparse
 import os
+import math
 
 from drakkar import __version__
 from drakkar.cli_context import DEFAULT_CATALOGING_BINNERS
@@ -9,7 +10,7 @@ from drakkar.cli_validation import (
     add_database_check_arguments,
     add_resource_multiplier_arguments,
     add_snakemake_override_arguments,
-    nonnegative_float,
+    nonnegative_float as _nonnegative_float,
     percent_float,
     percent_int,
     positive_unit_interval_float,
@@ -19,6 +20,13 @@ from drakkar.cli_validation import (
 )
 from drakkar.database_latest import DEFAULT_TIMEOUT as DEFAULT_LATEST_TIMEOUT
 from drakkar.database_registry import MANAGED_DATABASES
+
+
+def nonnegative_float(value):
+    result = _nonnegative_float(value)
+    if not math.isfinite(result):
+        raise argparse.ArgumentTypeError("must be a finite nonnegative number")
+    return result
 
 
 def add_annotation_filter_arguments(parser):
@@ -93,6 +101,8 @@ def add_bin_filter_arguments(parser):
     )
 
 
+PANGENOME_ANNOTATION_SOURCES = ("kegg", "pfam", "cazy")
+
 PANGENOME_DEFAULTS = {
     "identity": 0.80, "coverage": 0.80, "cov_mode": 0, "sensitivity": 7.5,
     "core": 0.95, "softcore": 0.90, "shell": 0.15, "core_alpha": 0.05,
@@ -102,6 +112,8 @@ PANGENOME_DEFAULTS = {
 
 
 def add_pangenome_arguments(parser):
+    parser.add_argument("--pangenome-annotate", default="", metavar="SOURCES",
+                        help="Comma-separated annotation sources: " + ", ".join(PANGENOME_ANNOTATION_SOURCES))
     for name, default in PANGENOME_DEFAULTS.items():
         option = "--pangenome-" + name.replace("_", "-")
         kwargs = {"default": default, "help": f"Pangenome {name.replace('_', ' ')}. Default: {default}"}
@@ -549,7 +561,7 @@ def build_parser():
         sections=[
             ("Input Sources", ["input", "file", "reference", "reference_index"]),
             ("Workflow Scope", ["mode", "binners", "type", "annotation_type", "gtdb_version", "gtdb_scratch", "annotation_evalue", "annotation_identity", "annotation_query_coverage", "annotation_target_coverage", "min_completeness", "max_contamination", "min_bin_length", "max_bin_length", "multicoverage", "fraction", "nonpareil", "sanitize", "subsample", "ani"]),
-            ("Pangenome Settings", ["pangenome_" + name for name in PANGENOME_DEFAULTS]),
+            ("Pangenome Settings", ["pangenome_annotate"] + ["pangenome_" + name for name in PANGENOME_DEFAULTS]),
             ("Run Configuration", ["output", "env_path", "profile", "overwrite", "skip_benchmark", "skip_database_check", "allow_database_change", "allow_annotation_change", "rebuild_stale_annotations"]),
             ("Resource Scaling", ["memory_multiplier", "time_multiplier"]),
             ("Snakemake Overrides", ["snakemake_latency_wait", "snakemake_jobs", "snakemake_cores", "snakemake_executor", "snakemake_retries", "snakemake_rerun_incomplete", "snakemake_keep_going"]),
@@ -607,7 +619,7 @@ def build_parser():
         sections=[
             ("Input Sources", ["bins_dir", "bins_file", "reads_dir", "reads_file"]),
             ("Analysis Settings", ["type", "fraction", "subsample", "ani", "ignore_quality", "quality"]),
-            ("Pangenome Settings", ["pangenome_" + name for name in PANGENOME_DEFAULTS]),
+            ("Pangenome Settings", ["pangenome_annotate"] + ["pangenome_" + name for name in PANGENOME_DEFAULTS]),
             ("Run Configuration", ["output", "env_path", "profile", "overwrite", "skip_benchmark", "skip_database_check", "allow_database_change", "allow_annotation_change", "rebuild_stale_annotations"]),
             ("Resource Scaling", ["memory_multiplier", "time_multiplier"]),
             ("Snakemake Overrides", ["snakemake_latency_wait", "snakemake_jobs", "snakemake_cores", "snakemake_executor", "snakemake_retries", "snakemake_rerun_incomplete", "snakemake_keep_going"]),

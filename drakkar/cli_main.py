@@ -12,7 +12,7 @@ from drakkar.cli_context import (
     WORKFLOW_RUN_COMMANDS,
     config_vars,
 )
-from drakkar.cli_parser import PANGENOME_DEFAULTS, build_parser
+from drakkar.cli_parser import PANGENOME_ANNOTATION_SOURCES, PANGENOME_DEFAULTS, build_parser
 from drakkar.cli_validation import (
     build_slurm_resource_overrides,
     build_snakemake_flags,
@@ -101,9 +101,18 @@ def main():
             parser.error("pangenome core-alpha must be in (0, 1) and min-genomes must be at least 2")
         if getattr(args, "skip_derep", False) and "pangenomes" in args.type.split(","):
             parser.error("--skip-derep only applies to genomes profiling; pangenomes needs dRep")
-        if "pangenomes" not in args.type.split(",") and values != PANGENOME_DEFAULTS:
+        sources = list(dict.fromkeys(item.strip().lower() for item in args.pangenome_annotate.split(",") if item.strip()))
+        invalid = [item for item in sources if item not in PANGENOME_ANNOTATION_SOURCES]
+        if invalid:
+            parser.error("--pangenome-annotate contains unsupported sources: " + ", ".join(invalid) + "; supported sources: " + ", ".join(PANGENOME_ANNOTATION_SOURCES))
+        args.pangenome_annotate = ",".join(sources)
+        if "pangenomes" not in args.type.split(",") and (values != PANGENOME_DEFAULTS or sources):
             print("WARNING: pangenome options are ignored unless pangenomes is included in --type")
         pangenome_options = {"PANGENOME_" + name.upper(): value for name, value in values.items()}
+        if sources and "pangenomes" in args.type.split(","):
+            pangenome_options["PANGENOME_ANNOTATE"] = args.pangenome_annotate
+            if getattr(args, "annotation_evalue", None) is not None:
+                pangenome_options["annotation_evalue"] = args.annotation_evalue
 
     # Display ASCII logo before running any command or showing help
     display_drakkar()

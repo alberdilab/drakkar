@@ -23,7 +23,7 @@ Two related checks run before a workflow is launched:
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import yaml
@@ -289,6 +289,21 @@ def module_requirements(command, args, config=None):
             config=config,
         ):
             add(requirement)
+    if command in ("profiling", "complete") and "pangenomes" in str(getattr(args, "type", "")).split(","):
+        for requirement in annotating_requirements(getattr(args, "pangenome_annotate", ""), config=config):
+            source = {"KEGG_DB": "kegg/pg_reps.tsv", "PFAM_DB": "pfam/pg_reps.tsv", "CAZY_DB": "cazy/dbCAN_hmm_results.tsv"}.get(requirement.config_key)
+            if source is None:
+                continue
+            patterns = tuple("profiling_pangenomes/" + pattern for pattern in (
+                "annotating/" + source, "annotating/pg_reps_genes.tsv",
+                "annotating/pg_reps_genes.qc.json", "final/family_annotations.tsv.xz",
+                "final/family_functions.tsv.xz", "final/feature_by_class.tsv"))
+            existing = next((i for i, item in enumerate(requirements) if item.config_key == requirement.config_key), None)
+            if existing is None:
+                add(replace(requirement, stale_outputs=patterns))
+            else:
+                current = requirements[existing]
+                requirements[existing] = replace(current, stale_outputs=current.stale_outputs + patterns)
     if command == "amr":
         for requirement in amr_requirements(config=config):
             add(requirement)

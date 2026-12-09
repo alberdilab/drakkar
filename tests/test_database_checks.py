@@ -89,6 +89,25 @@ class RequirementSelectionTests(unittest.TestCase):
         self.assertEqual(requirements[0].config_key, "TIGRFAM_DB")
         self.assertEqual(requirements[0].database, "tigrfam")
 
+    def test_pangenome_annotation_requirements(self) -> None:
+        config = {"KEGG_DB": "/db/kegg", "PFAM_DB": "/db/pfam", "CAZY_DB": "/db/cazy"}
+        for source, key in (("kegg", "KEGG_DB"), ("pfam", "PFAM_DB"), ("cazy", "CAZY_DB")):
+            args = types.SimpleNamespace(type="pangenomes", pangenome_annotate=source, annotation_type=source)
+            with self.subTest(source=source):
+                for command in ("profiling", "complete"):
+                    requirements = module_requirements(command, args, config)
+                    self.assertEqual([r.config_key for r in requirements], [key])
+                    pg = tuple(p for p in requirements[0].stale_outputs if p.startswith("profiling_pangenomes/"))
+                    source_path = {"kegg": "kegg/pg_reps.tsv", "pfam": "pfam/pg_reps.tsv", "cazy": "cazy/dbCAN_hmm_results.tsv"}[source]
+                    self.assertEqual(pg, tuple("profiling_pangenomes/" + p for p in (
+                        "annotating/" + source_path, "annotating/pg_reps_genes.tsv",
+                        "annotating/pg_reps_genes.qc.json", "final/family_annotations.tsv.xz",
+                        "final/family_functions.tsv.xz", "final/feature_by_class.tsv")))
+                self.assertEqual(module_requirements("preprocessing", args, config), [])
+                args.type = "genomes"
+                self.assertEqual(module_requirements("profiling", args, config), [])
+                self.assertFalse(any(p.startswith("profiling_pangenomes/") for p in module_requirements("complete", args, config)[0].stale_outputs))
+
     def test_module_requirements_include_singlem_only_with_fraction(self) -> None:
         config = {"SINGLEM_DB": "/db/singlem", "CHECKM2_DB": "/db/checkm2.dmnd"}
         args = types.SimpleNamespace(fraction=False)
