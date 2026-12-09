@@ -119,7 +119,7 @@ checkpoint pg_clusters:
         Path(output.clusters).parent.mkdir(parents=True, exist_ok=True)
         Path(log[0]).parent.mkdir(parents=True, exist_ok=True)
         with open(str(output.clusters) + '.tmp', 'w', newline='') as handle:
-            writer = csv.writer(handle, delimiter='\t'); writer.writerow(['cluster', 'n_genomes', 'genomes'])
+            writer = csv.writer(handle, delimiter='\t', lineterminator='\n'); writer.writerow(['cluster', 'n_genomes', 'genomes'])
             for name, genomes in sorted(groups.items()): writer.writerow([name, len(genomes), ','.join(sorted(genomes))])
         batches, current, count = [], [], 0
         for name, genomes in sorted(groups.items()):
@@ -129,7 +129,7 @@ checkpoint pg_clusters:
             current.append(name); count += len(genomes)
         if current: batches.append(current)
         with open(str(output.batches) + '.tmp', 'w', newline='') as handle:
-            writer = csv.writer(handle, delimiter='\t'); writer.writerow(['batch', 'clusters'])
+            writer = csv.writer(handle, delimiter='\t', lineterminator='\n'); writer.writerow(['batch', 'clusters'])
             for i, batch in enumerate(batches, 1): writer.writerow([f'B{i:06d}', ','.join(batch)])
         os.replace(str(output.clusters) + '.tmp', output.clusters)
         os.replace(str(output.batches) + '.tmp', output.batches)
@@ -153,7 +153,7 @@ rule pg_families_batch:
         clusters_table=PG_CLUSTERS_TSV,
         batches_table=PG_BATCHES_TSV,
         metadata=PG_METADATA_ARG,
-        options=' '.join('--' + key + ' ' + shlex.quote(str(config.get(config_key, default))) for key, config_key, default in [('identity','PANGENOME_IDENTITY',.8), ('coverage','PANGENOME_COVERAGE',.8), ('cov-mode','PANGENOME_COV_MODE',0), ('sensitivity','PANGENOME_SENSITIVITY',7.5), ('core','PANGENOME_CORE',.95), ('softcore','PANGENOME_SOFTCORE',.9), ('shell','PANGENOME_SHELL',.15), ('core-alpha','PANGENOME_CORE_ALPHA',.05), ('min-genomes','PANGENOME_MIN_GENOMES',5)]) + ' ' + ' '.join('--' + name for name, key in [('merge-fragments','PANGENOME_MERGE_FRAGMENTS'), ('split-paralogs','PANGENOME_SPLIT_PARALOGS'), ('flag-contamination','PANGENOME_FLAG_CONTAMINATION')] if pg_enabled(key))
+        options=' '.join('--' + key + ' ' + shlex.quote(str(config.get(config_key, default))) for key, config_key, default in [('min-homology','PANGENOME_MIN_HOMOLOGY',.3), ('identity','PANGENOME_IDENTITY',.8), ('coverage','PANGENOME_COVERAGE',.8), ('cov-mode','PANGENOME_COV_MODE',0), ('sensitivity','PANGENOME_SENSITIVITY',7.5), ('core','PANGENOME_CORE',.95), ('softcore','PANGENOME_SOFTCORE',.9), ('shell','PANGENOME_SHELL',.15), ('core-alpha','PANGENOME_CORE_ALPHA',.05), ('min-genomes','PANGENOME_MIN_GENOMES',5)]) + ' ' + ' '.join('--' + name for name, key in [('merge-fragments','PANGENOME_MERGE_FRAGMENTS'), ('split-paralogs','PANGENOME_SPLIT_PARALOGS'), ('flag-contamination','PANGENOME_FLAG_CONTAMINATION')] if pg_enabled(key))
     threads: 8
     resources:
         mem_mb=lambda wildcards, input, attempt: cap_mem_mb(max(4096, int(input.size_mb * 10)) * 2 ** (attempt - 1)),

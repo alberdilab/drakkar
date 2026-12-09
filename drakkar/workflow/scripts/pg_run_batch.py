@@ -18,6 +18,7 @@ def main():
     p.add_argument('--memory-mb', type=int, default=4096)
     p.add_argument('--genome-contamination-threshold', type=float, default=5.0)
     p.add_argument('--mmseqs', default='mmseqs')
+    p.add_argument('--min-homology', type=float, default=0.3)
     for key, default, kind in [('threads', 8, int), ('identity', .8, float), ('coverage', .8, float), ('cov-mode', 0, int), ('sensitivity', 7.5, float), ('core', .95, float), ('softcore', .9, float), ('shell', .15, float), ('core-alpha', .05, float), ('min-genomes', 5, int)]:
         p.add_argument('--' + key, default=default, type=kind)
     for key in ('merge-fragments', 'split-paralogs', 'flag-contamination'):
@@ -73,7 +74,8 @@ def main():
                         script('graph', 'coords', '--faa', *faa, '--out', work / 'coords.tsv')
                     for enabled, step in [(a.merge_fragments, 'merge_fragments'), (a.split_paralogs, 'split_paralogs')]:
                         if enabled:
-                            script(step, '--genes', work / 'genes.tsv', '--coords', work / 'coords.tsv', '--out-genes', work / 'next.tsv', '--out-log', work / (step + '.tsv'))
+                            extra = ['--proteins', *faa, '--min-homology', a.min_homology, '--out-rejected', work / 'merge_rejected.tsv'] if step == 'merge_fragments' else []
+                            script(step, '--genes', work / 'genes.tsv', '--coords', work / 'coords.tsv', '--out-genes', work / 'next.tsv', '--out-log', work / (step + '.tsv'), *extra)
                             with (work / (step + '.tsv')).open() as details:
                                 stream.write('\n' + step + '\n' + details.read())
                             os.replace(work / 'next.tsv', work / 'genes.tsv')
@@ -95,13 +97,13 @@ def main():
                     stage = dest / (name + '.tmp')
                     shutil.copyfile(work / name, stage)
                     os.replace(stage, dest / name)
-                for name in ('merge_fragments.tsv', 'split_paralogs.tsv', 'contigs.tsv', 'flags.tsv'):
+                for name in ('merge_fragments.tsv', 'merge_rejected.tsv', 'split_paralogs.tsv', 'contigs.tsv', 'flags.tsv'):
                     if (work / name).exists(): shutil.copyfile(work / name, dest / name)
                 shutil.rmtree(work)
             except Exception as exc:
                 if isinstance(exc, subprocess.CalledProcessError) and exc.stderr:
                     print(exc.stderr, file=sys.stderr)
-                for name in ('merge_fragments.tsv', 'split_paralogs.tsv', 'contigs.tsv', 'flags.tsv'):
+                for name in ('merge_fragments.tsv', 'merge_rejected.tsv', 'split_paralogs.tsv', 'contigs.tsv', 'flags.tsv'):
                     if (work / name).exists(): shutil.copyfile(work / name, dest / name)
                 print(''.join(log.read_text().splitlines(keepends=True)[-100:]), file=sys.stderr)
                 raise RuntimeError(f'Cluster {cluster} failed: {exc}') from exc

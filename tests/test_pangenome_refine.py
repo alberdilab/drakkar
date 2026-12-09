@@ -1,5 +1,7 @@
 import sys
 import tempfile
+import time
+import random
 import unittest
 from pathlib import Path
 
@@ -26,6 +28,36 @@ class RefineTests(unittest.TestCase):
                     coords.append([gene, genome, contig, i, i*110, i*110+99, 1, 100, '00', i in (1, len(families))])
         return pd.DataFrame(genes, columns=graph.GENE_COLUMNS), pd.DataFrame(coords, columns=graph.COORD_COLUMNS)
 
+    def test_scale_backbone_and_hub(self):
+        genome_count, family_count = 150, 2000
+        planted = set(random.Random(1).sample(range(family_count), family_count // 20))
+        for hub in (False, True):
+            with self.subTest(hub=hub):
+                rows, coords = [], []
+                for g in range(genome_count):
+                    genome = f'g{g}'
+                    for i in range(family_count):
+                        family = f'f{i:05d}' if i not in planted or g % 2 == 0 else f'f{family_count+i:05d}'
+                        gene = f'{genome}^c_{i+1}'
+                        index = 2*i+1 if hub else i+1
+                        rows.append((gene, genome, family))
+                        coords.append((gene, genome, 'c', index, index*110, index*110+99, 1, 100, '00', i == 0 or i == family_count-1))
+                        if hub:
+                            gene = f'{genome}^c_h{i}'
+                            rows.append((gene, genome, 'hub'))
+                            coords.append((gene, genome, 'c', index+1, (index+1)*110, (index+1)*110+99, 1, 100, '00', False))
+                genes = pd.DataFrame(rows, columns=graph.GENE_COLUMNS)
+                coordinates = pd.DataFrame(coords, columns=graph.COORD_COLUMNS)
+                start = time.monotonic()
+                result, log = merge.merge_fragments(genes, coordinates)
+                elapsed = time.monotonic() - start
+                print(f'scale hub={hub}: {elapsed:.2f}s, {len(log)} merges', file=sys.stderr)
+                self.assertLess(elapsed, 60)
+                mapping = dict(zip(genes.family, result.family))
+                merged = sum(mapping[f'f{i:05d}'] == mapping[f'f{family_count+i:05d}'] for i in planted)
+                self.assertGreaterEqual(merged, int(len(planted) * 0.9))
+                self.assertEqual(len(log), merged)
+
     def test_coords_and_adjacency(self):
         with tempfile.TemporaryDirectory() as tmp:
             faa = Path(tmp) / 'x.faa'
@@ -39,16 +71,99 @@ class RefineTests(unittest.TestCase):
         self.assertEqual(adj.edges.iloc[0].tolist(), ['a', 'b', 2, 2])
         self.assertEqual(adj.neighbour_families('g1^c_2', 1), {'a', 'c'})
 
-    def test_merge_and_idempotence(self):
-        genes, coords = self.make_data({f'g{i}': {'c': ['a', 'b', 'x', 'y']} for i in range(3)})
-        coords.loc[coords.gene.str.endswith('_4'), 'strand'] = -1
+    def test_operon_and_edge_veto(self):
+        genes, coords = self.make_data({f'g{i}': {'c': ['x', 'a', 'b', 'y']} for i in range(6)})
+        for short in (False, True):
+            if short:
+                coords.loc[coords.gene.str.endswith('_2'), 'length_nt'] = 30
+            for edges in (False, True):
+                if edges:
+                    coords.loc[coords.gene.isin(['g0^c_2', 'g1^c_2']), 'contig_edge'] = True
+                result, log = merge.merge_fragments(genes, coords)
+                self.assertEqual(set(result.family), set(genes.family))
+                self.assertTrue(log.empty)
+
+    def test_operon_veto_with_split_support(self):
+        genes, coords = self.make_data({f'g{i}': {'c': ['x', 'a', 'b', 'y']} for i in range(6)})
+        coords.loc[coords.gene.str.endswith('_2'), 'length_nt'] = 30
+        coords.loc[coords.gene.str.endswith('_3'), 'length_nt'] = 30
+        coords.loc[coords.gene.isin([f'g{i}^c_2' for i in range(3)]), 'contig_edge'] = True
+        # A full-length member establishes the split length threshold.
+        extra_genes, extra_coords = self.make_data({'g6': {'c': ['a']}})
+        extra_coords.loc[:, 'length_nt'] = 250
+        genes = pd.concat([genes, extra_genes], ignore_index=True)
+        coords = pd.concat([coords, extra_coords], ignore_index=True)
         result, log = merge.merge_fragments(genes, coords)
-        self.assertEqual(len(log), 1)
+        self.assertNotEqual(result.loc[genes.family == 'a', 'family'].iloc[0], result.loc[genes.family == 'b', 'family'].iloc[0])
+        result, log = merge.merge_fragments(genes, coords, operon_fraction=1.1)
+        self.assertEqual(result.loc[genes.family == 'a', 'family'].iloc[0], result.loc[genes.family == 'b', 'family'].iloc[0])
+
+    def test_split_with_proteins(self):
+        layouts = {f'g{i}': {'c': ['x', 'a', 'b']} for i in range(3)}
+        layouts['g3'] = {'c': ['a']}
+        genes, coords = self.make_data(layouts)
+        coords.loc[coords.gene == 'g3^c_1', 'length_nt'] = 250
+        coords.loc[coords.gene.str.endswith('_1') & (coords.genome != 'g3'), 'strand'] = -1
+        proteins = {gene: ('AAAAACCCCC' if gene == 'g3^c_1' else 'CCCCC' if family == 'b' else 'AAAAA')
+                    for gene, family in zip(genes.gene, genes.family)}
+        _, log = merge.merge_fragments(genes, coords, proteins=proteins)
+        self.assertEqual(log.rule.tolist(), ['split_gene'])
+        proteins.update({gene: 'GGGGG' for gene, family in zip(genes.gene, genes.family) if family == 'a' and gene != 'g3^c_1'})
+        rejected = []
+        _, log = merge.merge_fragments(genes, coords, proteins=proteins, rejected=rejected)
+        self.assertTrue(log.empty)
+        self.assertEqual(rejected[0]['reason'], 'low_homology')
+
+    def test_exclusive_context_and_idempotence(self):
+        layouts = {f'g{i}': {'c': ['x', 'a' if i < 4 else 'b', 'y']} for i in range(6)}
+        genes, coords = self.make_data(layouts)
+        result, log = merge.merge_fragments(genes, coords)
         self.assertEqual(set(result.family), {'a', 'x', 'y'})
+        self.assertEqual(log.rule.tolist(), ['exclusive'])
         again, log = merge.merge_fragments(result, coords)
         pd.testing.assert_frame_equal(result, again)
         self.assertTrue(log.empty)
-        coords.loc[coords.gene.str.endswith('_2'), 'strand'] = -1
+        for i in (4, 5):
+            layouts[f'g{i}'] = {'c': ['z', 'b', 'w']}
+        genes, coords = self.make_data(layouts)
+        result, log = merge.merge_fragments(genes, coords)
+        self.assertNotEqual(result.loc[genes.family == 'a', 'family'].iloc[0], result.loc[genes.family == 'b', 'family'].iloc[0])
+
+    def test_homology_confirmation_and_sampling(self):
+        layouts = {f'g{i}': {'c': ['x', 'a' if i < 4 else 'b', 'y']} for i in range(8)}
+        genes, coords = self.make_data(layouts)
+        proteins = {gene: ('AAAAAA' if family == 'a' else 'CCCCCC')
+                    for gene, family in zip(genes.gene, genes.family)}
+        rejected = []
+        result, log = merge.merge_fragments(genes, coords, proteins=proteins, rejected=rejected)
+        self.assertNotEqual(result.loc[genes.family == 'a', 'family'].iloc[0], result.loc[genes.family == 'b', 'family'].iloc[0])
+        self.assertEqual(rejected, [dict(family_a='a', family_b='b', rule='exclusive', homology=0.0, reason='low_homology')])
+        proteins['g4^c_2'] = 'AAAAAA'
+        result, log = merge.merge_fragments(genes, coords, proteins=proteins)
+        self.assertEqual(log.homology.tolist(), [1.0])
+        # Equal-length members are selected lexically, irrespective of input order.
+        proteins['g4^c_2'] = 'CCCCCC'
+        proteins['g7^c_2'] = 'AAAAAA'
+        result, log = merge.merge_fragments(genes.sample(frac=1, random_state=4), coords, proteins=proteins)
+        self.assertTrue(log.empty)
+        result, log = merge.merge_fragments(genes, coords)
+        self.assertTrue(pd.isna(log.homology.iloc[0]))
+
+    def test_nonadjacent_cooccurrence(self):
+        genes, coords = self.make_data({f'g{i}': {'c': ['x', 'a', 'z', 'b', 'y']} for i in range(6)})
+        result, log = merge.merge_fragments(genes, coords)
+        self.assertNotEqual(result.loc[genes.family == 'a', 'family'].iloc[0], result.loc[genes.family == 'b', 'family'].iloc[0])
+
+    def test_split_gene_and_full_length_control(self):
+        layouts = {f'g{i}': {'c': ['x', 'a', 'b']} for i in range(3)}
+        layouts['g3'] = {'c': ['a']}
+        genes, coords = self.make_data(layouts)
+        coords.loc[coords.gene == 'g3^c_1', 'length_nt'] = 250
+        coords.loc[coords.gene.str.endswith('_1') & (coords.genome != 'g3'), 'strand'] = -1
+        result, log = merge.merge_fragments(genes, coords)
+        self.assertEqual(log.rule.tolist(), ['split_gene'])
+        self.assertEqual(set(result.loc[genes.family.isin(['a', 'b']), 'family']), {'a'})
+        coords.loc[coords.gene.str.endswith('_3'), 'length_nt'] = 250
         result, log = merge.merge_fragments(genes, coords)
         self.assertTrue(log.empty)
 
@@ -100,9 +215,10 @@ if __name__ == '__main__':
 
 class RefinementGapTests(RefineTests):
     def test_conflict_merge_and_cap(self):
-        genes, coords = self.make_data({f'g{i}': {'c': ['b', 'a', 'c']} for i in range(3)})
+        genes, coords = self.make_data({f'g{i}': {'c': ['x', family, 'y']} for i, family in enumerate(['a', 'a', 'b', 'b', 'c', 'c'])})
         result, log = merge.merge_fragments(genes, coords, max_passes=1)
-        self.assertEqual(set(result.family), {'a'})
+        self.assertEqual(set(result.family), {'a', 'x', 'y'})
+        self.assertEqual(log.rule.tolist(), ['exclusive', 'exclusive'])
         again, log = merge.merge_fragments(result, coords)
         pd.testing.assert_frame_equal(result, again)
         self.assertTrue(log.empty)

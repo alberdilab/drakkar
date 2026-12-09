@@ -21,13 +21,42 @@ class BatchTest(unittest.TestCase):
             stub.write_text('#!/bin/sh\nprintf "g1^contig_1\\tg1^contig_1\\n" > "${3}_cluster.tsv"\n')
             stub.chmod(0o755)
             subprocess.run([sys.executable, str(SCRIPTS / 'pg_run_batch.py'), '--clusters', str(root/'clusters.tsv'), '--batches', str(root/'batches.tsv'), '--batch', 'B000001', '--prodigal', d, '--metadata', str(root/'metadata.csv'), '--output', str(root/'out'), '--done', str(root/'batch.done'), '--mmseqs', str(stub), '--merge-fragments', '--split-paralogs', '--flag-contamination'], check=True)
+            self.assertTrue((root/'out/C1/merge_rejected.tsv').is_file())
             for name in ('families.tsv', 'matrix.tsv', 'genes.tsv', 'summary.tsv', 'refinement.log'):
                 self.assertTrue((root/'out/C1'/name).is_file())
             with (root/'out/C1/families.tsv').open() as f:
                 self.assertEqual(next(csv.DictReader(f, delimiter='\t'))['class'], 'unclassified')
             subprocess.run([sys.executable, str(SCRIPTS/'pg_aggregate.py'), '--clusters', str(root/'clusters.tsv'), '--input', str(root/'out'), '--output', str(root/'final')], check=True)
             for name in ('families.tsv.xz', 'summary.tsv', 'genes.tsv.xz'):
-                self.assertTrue((root/'final'/name).is_file())
+                path = root/'final'/name
+                self.assertTrue(path.is_file())
+                import lzma
+                data = lzma.open(path, 'rb').read() if name.endswith('.xz') else path.read_bytes()
+                self.assertNotIn(b'\r', data)
+
+    def test_batch_passes_proteins_to_merge(self):
+        import pandas as pd
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root/'clusters.tsv').write_text('cluster\tn_genomes\tgenomes\nC1\t3\tg1,g2,g3\n')
+            (root/'batches.tsv').write_text('batch\tclusters\nB1\tC1\n')
+            for i in range(1, 4):
+                sequence = 'AAAAAA' if i < 3 else 'CCCCCC'
+                (root/f'g{i}.faa').write_text(''.join(
+                    f'>g{i}^c_{j} # {j*100} # {j*100+80} # 1 # ID={j};partial=00\n{seq}\n'
+                    for j, seq in enumerate(['MMMMMM', sequence, 'NNNNNN'], 1)))
+            stub = root/'mmseqs'
+            rows = ''.join(f'g1^c_{j}\tg{i}^c_{j}\n' for i in range(1, 4) for j in (1, 3))
+            rows += 'g1^c_2\tg1^c_2\ng1^c_2\tg2^c_2\ng3^c_2\tg3^c_2\n'
+            stub.write_text('#!/bin/sh\ncat > "${3}_cluster.tsv" <<\'EOF\'\n' + rows + 'EOF\n')
+            stub.chmod(0o755)
+            subprocess.run([sys.executable, str(SCRIPTS/'pg_run_batch.py'), '--clusters', str(root/'clusters.tsv'),
+                            '--batches', str(root/'batches.tsv'), '--batch', 'B1', '--prodigal', d,
+                            '--output', str(root/'out'), '--done', str(root/'done'), '--mmseqs', str(stub),
+                            '--merge-fragments'], check=True, capture_output=True)
+            rejected = pd.read_csv(root/'out/C1/merge_rejected.tsv', sep='\t')
+            self.assertEqual(rejected.rule.tolist(), ['exclusive'])
+            self.assertEqual(rejected.homology.tolist(), [0.0])
 
 
 if __name__ == '__main__':

@@ -18,6 +18,11 @@ class WorkflowTest(unittest.TestCase):
         self.assertTrue((ROOT/'envs/pangenome.yaml').exists())
         self.assertIn('env11.txt', (ROOT/'rules/environments.smk').read_text())
 
+    def test_checkpoint_writers_use_unix_newlines(self):
+        workflow = (ROOT/'rules/profiling_pangenomes.smk').read_text()
+        block = workflow.split('checkpoint pg_clusters:', 1)[1].split('rule pg_families_batch:', 1)[0]
+        self.assertEqual(block.count("lineterminator='\\n'"), 2)
+
     def test_no_duplicate_rule_names(self):
         names = []
         for path in [ROOT/'Snakefile', *(ROOT/'rules').glob('*.smk')]:
