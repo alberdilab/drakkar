@@ -1506,6 +1506,30 @@ def parse_gene_calls(gff_file):
     return metadata, calls
 
 
+def parse_protein_calls(faa_file):
+    genes = []
+    with open(faa_file) as stream:
+        for line in stream:
+            if line.startswith(">"):
+                fields = line[1:].split()
+                if not fields:
+                    raise ValueError("Protein FASTA contains an empty header")
+                genes.append(fields[0])
+    if not genes:
+        raise ValueError("Protein FASTA contains no genes")
+    gene_series = pd.Series(genes)
+    duplicates = sorted(gene_series[gene_series.duplicated()].unique())
+    if duplicates:
+        raise ValueError("Protein FASTA contains duplicate gene IDs: " + ", ".join(duplicates))
+    metadata = pd.DataFrame({"gene": genes})
+    for column in ["contig", "start", "end", "strand"]:
+        metadata[column] = pd.NA
+    rows = pd.DataFrame([{"gene": gene, "annotation_type": "gene_call"} for gene in genes])
+    calls = finalize_hits(rows, "prodigal", "prodigal", "gene_prediction",
+                          reported_hits=len(rows), rejected_hits=0, filter_stage="gene_prediction")
+    return metadata, calls
+
+
 def validate_hit_gene_ids(hits, genes, mag):
     """Require every functional hit to resolve to exactly one Prodigal gene."""
     if hits.empty:
@@ -1615,12 +1639,15 @@ def merge_annotations(
     ncbifam_metadata_file=None,
     tigrfam_file=None,
     tigrfam_database_file=None,
+    faa_file=None,
 ):
+    if bool(gff_file) == bool(faa_file):
+        raise ValueError("Exactly one of gff_file and faa_file is required")
     if not mag:
         raise ValueError("MAG identity is required for the gene annotation table")
 
     selected = normalize_enabled_sources(enabled_sources)
-    genes, gene_calls = parse_gene_calls(gff_file)
+    genes, gene_calls = parse_protein_calls(faa_file) if faa_file else parse_gene_calls(gff_file)
     frames = [gene_calls]
     if "kegg" in selected:
         frames.append(parse_kegg(kegg_file, keggdb_file, keggcutoffs_file, evalue_threshold))
@@ -1678,7 +1705,9 @@ def merge_annotations(
 
 def main():
     parser = argparse.ArgumentParser(description="Merge gene-level annotation hits into a lossless long-form table.")
-    parser.add_argument("-gff", required=True, type=str, help="Path to the GFF file")
+    inputs = parser.add_mutually_exclusive_group(required=True)
+    inputs.add_argument("-gff", type=str, help="Path to the GFF file")
+    inputs.add_argument("-faa", type=str, help="Path to the protein FASTA file")
     parser.add_argument("-mag", "--mag", required=True, help="MAG identifier written to every output row")
     parser.add_argument("-kegg", required=False, type=str, help="Path to the KEGG HMMER table")
     parser.add_argument("-keggdb", required=False, type=str, help="Path to the KEGG hierarchy JSON")
@@ -1768,6 +1797,7 @@ def main():
         ncbifam_metadata_file=args.ncbifam_metadata,
         tigrfam_file=args.tigrfam,
         tigrfam_database_file=args.tigrfam_db,
+        faa_file=args.faa,
     )
 
 

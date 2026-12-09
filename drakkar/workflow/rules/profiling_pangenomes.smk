@@ -195,3 +195,177 @@ rule pg_aggregate:
         mkdir -p $(dirname {log:q})
         ${{CONDA_PREFIX}}/bin/python {params.script:q} --clusters {params.clusters_table:q} --input {params.clusters:q} --output {params.out:q} --min-genomes {params.min_genomes} {params.metadata} > {log:q} 2>&1
         """
+
+
+PG_ANNOTATE = {source.strip().lower() for source in str(config.get("PANGENOME_ANNOTATE", "")).split(",") if source.strip()}
+if PG_ANNOTATE:
+    if PG_ANNOTATE - {"kegg", "pfam", "cazy"}:
+        raise ValueError("PANGENOME_ANNOTATE supports only kegg, pfam and cazy")
+    import importlib.util
+    registry_path = Path(PACKAGE_DIR) / "database_registry.py"
+    registry_spec = importlib.util.spec_from_file_location("drakkar_database_registry", registry_path)
+    if registry_spec is None or registry_spec.loader is None:
+        raise ImportError(f"Unable to load database registry from {registry_path}")
+    database_registry = importlib.util.module_from_spec(registry_spec)
+    registry_spec.loader.exec_module(database_registry)
+    PG_ANNOTATING = f"{OUTPUT_DIR}/profiling_pangenomes/annotating"
+    PG_REPS = f"{PG_ANNOTATING}/pg_reps.faa"
+    PG_INDEX = f"{PG_ANNOTATING}/pg_reps_index.tsv"
+    PG_SOURCE_FILES = {}
+    PG_MERGE_OPTIONS = []
+    if "kegg" in PG_ANNOTATE:
+        PG_KEGG_DB = str(database_registry.database_artifact_path("kegg", config["KEGG_DB"]))
+        PG_KEGG_JSON = str(database_registry.database_artifact_path("kegg", config["KEGG_DB"], ".json"))
+        PG_KEGG_CUTOFFS = str(database_registry.database_artifact_path("kegg", config["KEGG_DB"], "_ko_list.tsv"))
+        PG_SOURCE_FILES["kegg"] = f"{PG_ANNOTATING}/kegg/pg_reps.tsv"
+        PG_MERGE_OPTIONS.extend(["-kegg", PG_SOURCE_FILES["kegg"], "-keggdb", PG_KEGG_JSON, "-keggcutoffs", PG_KEGG_CUTOFFS])
+    if "pfam" in PG_ANNOTATE:
+        PG_PFAM_DB = str(database_registry.database_artifact_path("pfam", config["PFAM_DB"]))
+        PG_PFAM_EC = str(database_registry.database_artifact_path("pfam", config["PFAM_DB"], "_ec.tsv"))
+        PG_SOURCE_FILES["pfam"] = f"{PG_ANNOTATING}/pfam/pg_reps.tsv"
+        PG_MERGE_OPTIONS.extend(["-pfam", PG_SOURCE_FILES["pfam"], "-ec", PG_PFAM_EC])
+    if "cazy" in PG_ANNOTATE:
+        PG_CAZY_DB = str(database_registry.database_artifact_path("cazy", config["CAZY_DB"]))
+        PG_SOURCE_FILES["cazy"] = f"{PG_ANNOTATING}/cazy/dbCAN_hmm_results.tsv"
+        PG_MERGE_OPTIONS.extend(["-cazy", PG_SOURCE_FILES["cazy"]])
+    if PG_ANNOTATE & {"kegg", "pfam"}:
+        PG_HMMER_MODULE = config["HMMER_MODULE"]
+    PG_SOURCES = ",".join(sorted(PG_ANNOTATE))
+    PG_THRESHOLDS = " ".join(f"--{flag} {shlex.quote(str(config.get(lower, config.get(upper, default))))}" for flag, lower, upper, default in [
+        ("evalue", "annotation_evalue", "ANNOTATION_EVALUE", 1e-10),
+        ("identity", "annotation_identity", "ANNOTATION_IDENTITY", 50.0),
+        ("query-coverage", "annotation_query_coverage", "ANNOTATION_QUERY_COVERAGE", 0.5),
+        ("target-coverage", "annotation_target_coverage", "ANNOTATION_TARGET_COVERAGE", 0.5)])
+
+    rule pg_reps_faa:
+        input: clusters=PG_CLUSTERS_TSV, batches=pg_batches
+        output: faa=PG_REPS, index=PG_INDEX
+        log: f"{OUTPUT_DIR}/profiling_pangenomes/logs/reps.log"
+        params:
+            script=f"{PACKAGE_DIR}/workflow/scripts/pg_representatives.py",
+            clusters=f"{OUTPUT_DIR}/profiling_pangenomes/clusters",
+            prodigal=f"{OUTPUT_DIR}/profiling_pangenomes/prodigal",
+            table=PG_CLUSTERS_TSV, batches_table=PG_BATCHES_TSV
+        threads: 1
+        resources:
+            mem_mb=lambda wildcards, attempt: cap_mem_mb(4096 * 2 ** (attempt - 1)),
+            runtime=lambda wildcards, attempt: cap_runtime(30 * 2 ** (attempt - 1))
+        conda: f"{PACKAGE_DIR}/workflow/envs/pangenome.yaml"
+        shell:
+            """
+            mkdir -p $(dirname {output.faa:q}) $(dirname {log:q})
+            ${{CONDA_PREFIX}}/bin/python {params.script:q} --clusters-dir {params.clusters:q} --prodigal {params.prodigal:q} --clusters-table {params.table:q} --batches-table {params.batches_table:q} --out-faa {output.faa:q}.tmp --out-index {output.index:q}.tmp > {log:q} 2>&1
+            mv {output.faa:q}.tmp {output.faa:q}
+            mv {output.index:q}.tmp {output.index:q}
+            """
+
+    if "kegg" in PG_ANNOTATE:
+        rule pg_annotate_kegg:
+            input: PG_REPS
+            output: txt=f"{PG_ANNOTATING}/kegg/pg_reps.txt", tsv=PG_SOURCE_FILES["kegg"]
+            log: f"{OUTPUT_DIR}/profiling_pangenomes/logs/annotate_kegg.log"
+            params: hmmer_module=PG_HMMER_MODULE, db=PG_KEGG_DB, faa=PG_REPS
+            threads: 8
+            resources:
+                mem_mb=lambda wildcards, attempt: cap_mem_mb(16384 * 2 ** (attempt - 1)),
+                runtime=lambda wildcards, input, threads, attempt: cap_runtime(max(30, int(input.size_mb * 20 / threads)) * 2 ** (attempt - 1))
+            shell:
+                """
+                mkdir -p $(dirname {output.txt:q}) $(dirname {log:q})
+                module purge
+                module load {params.hmmer_module}
+                hmmscan --cpu {threads} -o {output.txt:q}.tmp --tblout {output.tsv:q}.tmp -E 10 --domE 10 --noali {params.db:q} {params.faa:q} > {log:q} 2>&1
+                mv {output.txt:q}.tmp {output.txt:q}
+                mv {output.tsv:q}.tmp {output.tsv:q}
+                """
+
+    if "pfam" in PG_ANNOTATE:
+        rule pg_annotate_pfam:
+            input: PG_REPS
+            output: txt=f"{PG_ANNOTATING}/pfam/pg_reps.txt", tsv=PG_SOURCE_FILES["pfam"]
+            log: f"{OUTPUT_DIR}/profiling_pangenomes/logs/annotate_pfam.log"
+            params: hmmer_module=PG_HMMER_MODULE, db=PG_PFAM_DB, faa=PG_REPS
+            threads: 8
+            resources:
+                mem_mb=lambda wildcards, attempt: cap_mem_mb(8192 * 2 ** (attempt - 1)),
+                runtime=lambda wildcards, input, threads, attempt: cap_runtime(max(30, int(input.size_mb * 20 / threads)) * 2 ** (attempt - 1))
+            shell:
+                """
+                mkdir -p $(dirname {output.txt:q}) $(dirname {log:q})
+                module purge
+                module load {params.hmmer_module}
+                hmmscan --cpu {threads} -o {output.txt:q}.tmp --tblout {output.tsv:q}.tmp --cut_ga --noali {params.db:q} {params.faa:q} > {log:q} 2>&1
+                mv {output.txt:q}.tmp {output.txt:q}
+                mv {output.tsv:q}.tmp {output.tsv:q}
+                """
+
+    if "cazy" in PG_ANNOTATE:
+        rule pg_annotate_cazy:
+            input: PG_REPS
+            output: PG_SOURCE_FILES["cazy"]
+            log: f"{OUTPUT_DIR}/profiling_pangenomes/logs/annotate_cazy.log"
+            params: db=PG_CAZY_DB, faa=PG_REPS, out=f"{PG_ANNOTATING}/cazy"
+            threads: 8
+            resources:
+                mem_mb=lambda wildcards, attempt: cap_mem_mb(8192 * 2 ** (attempt - 1)),
+                runtime=lambda wildcards, input, threads, attempt: cap_runtime(max(30, int(input.size_mb * 10 / threads)) * 2 ** (attempt - 1))
+            conda: f"{PACKAGE_DIR}/workflow/envs/annotating_function_dbcan.yaml"
+            shell:
+                """
+                mkdir -p {params.out:q} $(dirname {log:q})
+                tmp=$(mktemp -d {params.out:q}/.dbcan.XXXXXX)
+                trap 'rm -rf "$tmp"' EXIT
+                mkdir -p "$tmp/db"
+                for suffix in "" .h3f .h3i .h3m .h3p; do
+                    ln -sfn {params.db:q}"$suffix" "$tmp/db/dbCAN.hmm$suffix"
+                done
+                run_dbcan CAZyme_annotation --input_raw_data {params.faa:q} --mode protein --output_dir "$tmp" --db_dir "$tmp/db" --methods hmm --e_value_threshold_dbcan 1e-15 --coverage_threshold_dbcan 0.35 --threads {threads} > {log:q} 2>&1
+                test -s "$tmp/dbCAN_hmm_results.tsv"
+                mv "$tmp/dbCAN_hmm_results.tsv" {output:q}
+                """
+
+    rule pg_annotate_merge:
+        input: faa=PG_REPS, sources=list(PG_SOURCE_FILES.values())
+        output: table=f"{PG_ANNOTATING}/pg_reps_genes.tsv", qc=f"{PG_ANNOTATING}/pg_reps_genes.qc.json"
+        log: f"{OUTPUT_DIR}/profiling_pangenomes/logs/annotate_merge.log"
+        params:
+            script=f"{PACKAGE_DIR}/workflow/scripts/merge_gene_annotations.py", faa=PG_REPS,
+            options=" ".join(shlex.quote(value) for value in PG_MERGE_OPTIONS), sources=PG_SOURCES, thresholds=PG_THRESHOLDS
+        threads: 1
+        resources:
+            mem_mb=lambda wildcards, input, attempt: cap_mem_mb(max(8*1024, int(input.size_mb * 50)) * 2 ** (attempt - 1)),
+            runtime=lambda wildcards, input, attempt: cap_runtime(max(10, int(input.size_mb * 10)) * 2 ** (attempt - 1))
+        conda: f"{PACKAGE_DIR}/workflow/envs/annotating_function.yaml"
+        shell:
+            """
+            mkdir -p $(dirname {log:q})
+            ${{CONDA_PREFIX}}/bin/python {params.script:q} -faa {params.faa:q} --mag pg_reps {params.options} --sources {params.sources:q} {params.thresholds} --qc-output {output.qc:q}.tmp -o {output.table:q}.tmp > {log:q} 2>&1
+            mv {output.table:q}.tmp {output.table:q}
+            mv {output.qc:q}.tmp {output.qc:q}
+            """
+
+    rule pg_annotate_split:
+        input: annotations=f"{PG_ANNOTATING}/pg_reps_genes.tsv", index=PG_INDEX, batches=pg_batches
+        output:
+            annotations=f"{OUTPUT_DIR}/profiling_pangenomes/final/family_annotations.tsv.xz",
+            functions=f"{OUTPUT_DIR}/profiling_pangenomes/final/family_functions.tsv.xz",
+            features=f"{OUTPUT_DIR}/profiling_pangenomes/final/feature_by_class.tsv"
+        log: f"{OUTPUT_DIR}/profiling_pangenomes/logs/annotate_split.log"
+        params:
+            split=f"{PACKAGE_DIR}/workflow/scripts/pg_split_annotations.py", feature=f"{PACKAGE_DIR}/workflow/scripts/pg_feature_by_class.py",
+            annotations=f"{PG_ANNOTATING}/pg_reps_genes.tsv", index=PG_INDEX,
+            clusters=f"{OUTPUT_DIR}/profiling_pangenomes/clusters", sources=PG_SOURCES
+        threads: 1
+        resources:
+            mem_mb=lambda wildcards, input, attempt: cap_mem_mb(max(1024, int(input.size_mb * 5)) * 2 ** (attempt - 1)),
+            runtime=lambda wildcards, input, attempt: cap_runtime(max(15, int(input.size_mb)) * 2 ** (attempt - 1))
+        conda: f"{PACKAGE_DIR}/workflow/envs/pangenome.yaml"
+        shell:
+            """
+            mkdir -p $(dirname {output.annotations:q}) $(dirname {log:q})
+            ${{CONDA_PREFIX}}/bin/python {params.split:q} --annotations {params.annotations:q} --index {params.index:q} --clusters-dir {params.clusters:q} --out-family-annotations {output.annotations:q}.tmp.xz --out-family-functions {output.functions:q}.tmp.xz --sources {params.sources:q} > {log:q} 2>&1
+            ${{CONDA_PREFIX}}/bin/python {params.feature:q} --family-annotations {output.annotations:q}.tmp.xz --index {params.index:q} --out {output.features:q}.tmp >> {log:q} 2>&1
+            mv {output.annotations:q}.tmp.xz {output.annotations:q}
+            mv {output.functions:q}.tmp.xz {output.functions:q}
+            mv {output.features:q}.tmp {output.features:q}
+            """

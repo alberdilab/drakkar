@@ -42,3 +42,34 @@ class WorkflowTest(unittest.TestCase):
             self.assertNotRegex(shell, r'\{input\.')
             self.assertNotIn('input.metadata', block)
         self.assertIn('--batches {params.batches_table:q}', workflow)
+
+    def test_annotation_resources(self):
+        workflow = (ROOT/'rules/profiling_pangenomes.smk').read_text()
+        for source in ('kegg', 'pfam', 'cazy'):
+            block = re.search(rf'^\s*rule pg_annotate_{source}:.*?(?=^\s*(?:rule|checkpoint) \w+:|\Z)', workflow, re.M | re.S).group(0)
+            self.assertNotIn('input.size_mb * 1024', block)
+            self.assertIn('/ threads', block)
+        self.assertIn('--batches-table {params.batches_table:q}', workflow)
+        self.assertIn("trap 'rm -rf \"$tmp\"' EXIT".replace('\\"', '"'), workflow)
+
+    def test_annotation_rules_and_guards(self):
+        workflow = (ROOT/'rules/profiling_pangenomes.smk').read_text()
+        snake = (ROOT/'Snakefile').read_text()
+        names = ('pg_reps_faa', 'pg_annotate_kegg', 'pg_annotate_pfam',
+                 'pg_annotate_cazy', 'pg_annotate_merge', 'pg_annotate_split')
+        for name in names:
+            match = re.search(rf'^\s*rule {name}:.*?(?=^\s*(?:rule|checkpoint) \w+:|\Z)', workflow, re.M | re.S)
+            self.assertIsNotNone(match, name)
+            self.assertNotRegex(match.group(0).split('shell:', 1)[1], r'\{input\.')
+        self.assertNotRegex(workflow, r'=\{[A-Z_]+\}')
+        self.assertNotRegex(workflow, r'\b(?:MAGS_TO_FILES|mags)\b')
+        guard = workflow.index('if PG_ANNOTATE:')
+        for token in ('import importlib.util', 'database_artifact_path', 'config["KEGG_DB"]',
+                      'config["PFAM_DB"]', 'config["CAZY_DB"]'):
+            self.assertGreater(workflow.index(token), guard)
+        for source in ('kegg', 'pfam', 'cazy'):
+            self.assertIn(f'if "{source}" in PG_ANNOTATE:', workflow)
+        profiling = snake.split('if WORKFLOW == "profiling":', 1)[1].split('if WORKFLOW == "dereplicating":', 1)[0]
+        target = next(line for line in profiling.splitlines() if 'family_annotations.tsv.xz' in line)
+        for name in ('family_functions.tsv.xz', 'feature_by_class.tsv', '"pangenomes" in PROFILING_TYPE', 'PANGENOME_ANNOTATE'):
+            self.assertIn(name, target)

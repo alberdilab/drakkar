@@ -78,6 +78,12 @@ def write_ncbifam_metadata(path: Path, *, missing_tigr_cutoff: bool = False) -> 
 
 
 class MergeGeneAnnotationTests(unittest.TestCase):
+    def test_requires_exactly_one_gene_input(self):
+        module = load_merge_module()
+        for gff, faa in ((None, None), ('genes.gff', 'genes.faa')):
+            with self.subTest(gff=gff, faa=faa), self.assertRaisesRegex(ValueError, 'Exactly one'):
+                module.merge_annotations(gff, '', '', '', '', '', '', '', '', '', '', 'out', mag='MAG', faa_file=faa)
+
     def test_default_identity_threshold_is_50(self) -> None:
         module = load_merge_module()
         self.assertEqual(module.DEFAULT_IDENTITY_THRESHOLD, 50.0)
@@ -889,3 +895,37 @@ class MergeGeneAnnotationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class ProteinFastaModeTests(unittest.TestCase):
+    def test_fasta_matches_gff_annotations(self):
+        module = load_merge_module()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            gene = 'HC00165_bin_4871^c_12'
+            gff = root / 'genes.gff'
+            gff.write_text('HC00165_bin_4871^c\tProdigal\tCDS\t1\t30\t.\t+\t0\tID=1_12\n')
+            faa = root / 'genes.faa'
+            faa.write_text(f'>{gene} description\nMKT\n')
+            pfam = root / 'pfam.tsv'
+            pfam.write_text(hmmer_row('model', gene, '1e-30', '100', 'PF00001.1') + '\n')
+            def run(gff_file, faa_file, output):
+                return module.merge_annotations(str(gff_file) if gff_file else None, '', '', '', str(pfam), '', '', '', '', '', '', str(output), mag='MAG', enabled_sources={'pfam'}, faa_file=str(faa_file) if faa_file else None)
+            a = run(gff, None, root / 'gff.tsv')
+            b = run(None, faa, root / 'faa.tsv')
+            columns = ['gene', 'source', 'annotation_id', 'annotation', 'annotation_type']
+            self.assertEqual(a[a.source == 'pfam'][columns].to_dict('records'), b[b.source == 'pfam'][columns].to_dict('records'))
+            self.assertTrue(b[['contig', 'start', 'end', 'strand']].isna().all().all())
+            faa.write_text(f'>{gene}\nM\n>{gene} other\nM\n')
+            with self.assertRaisesRegex(ValueError, 'duplicate gene IDs'):
+                module.parse_protein_calls(faa)
+            faa.write_text('')
+            with self.assertRaisesRegex(ValueError, 'no genes'):
+                module.parse_protein_calls(faa)
+
+    def test_cli_requires_exactly_one_input(self):
+        import subprocess
+        import sys
+        for inputs in ([], ['-gff', 'a', '-faa', 'b']):
+            result = subprocess.run([sys.executable, str(SCRIPT), *inputs, '--mag', 'M', '-o', 'out'], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn('error:', result.stderr)

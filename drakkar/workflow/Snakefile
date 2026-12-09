@@ -365,7 +365,8 @@ if WORKFLOW == "profiling":
             *([f"{OUTPUT_DIR}/profiling_genomes.tsv"] if "genomes" in PROFILING_TYPE else []),
             *([f"{OUTPUT_DIR}/dereplicating.tsv"] if "genomes" in PROFILING_TYPE else []),
             *([f"{OUTPUT_DIR}/profiling_genomes/singlem/microbial_fraction.tsv"] if ("genomes" in PROFILING_TYPE and FRACTION) else []),
-            *([f"{OUTPUT_DIR}/profiling_pangenomes/final/{name}" for name in ("families.tsv.xz", "summary.tsv", "genes.tsv.xz")] if "pangenomes" in PROFILING_TYPE else [])
+            *([f"{OUTPUT_DIR}/profiling_pangenomes/final/{name}" for name in ("families.tsv.xz", "summary.tsv", "genes.tsv.xz")] if "pangenomes" in PROFILING_TYPE else []),
+            *([f"{OUTPUT_DIR}/profiling_pangenomes/final/{name}" for name in ("family_annotations.tsv.xz", "family_functions.tsv.xz", "feature_by_class.tsv")] if "pangenomes" in PROFILING_TYPE and str(config.get("PANGENOME_ANNOTATE", "")).strip() else [])
 
     if "genomes" in PROFILING_TYPE or "pangenomes" in PROFILING_TYPE:
         include: "rules/profiling_genomes.smk"
