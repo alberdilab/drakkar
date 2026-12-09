@@ -12,7 +12,7 @@ from drakkar.cli_context import (
     WORKFLOW_RUN_COMMANDS,
     config_vars,
 )
-from drakkar.cli_parser import build_parser
+from drakkar.cli_parser import PANGENOME_DEFAULTS, build_parser
 from drakkar.cli_validation import (
     build_slurm_resource_overrides,
     build_snakemake_flags,
@@ -87,6 +87,23 @@ from drakkar.report import run_report, run_report_probe
 def main():
     parser = build_parser()
     args = parser.parse_args()
+
+    pangenome_options = None
+    if args.command in ("profiling", "complete"):
+        values = {name: getattr(args, "pangenome_" + name) for name in PANGENOME_DEFAULTS}
+        if not (0 < values["identity"] <= 1 and 0 < values["coverage"] <= 1):
+            parser.error("pangenome identity and coverage must be in (0, 1]")
+        if not 1 <= values["sensitivity"] <= 7.5:
+            parser.error("pangenome sensitivity must be in [1, 7.5]")
+        if not 1 >= values["core"] > values["softcore"] > values["shell"] > 0:
+            parser.error("pangenome thresholds must satisfy 1 >= core > softcore > shell > 0")
+        if not 0 < values["core_alpha"] < 1 or values["min_genomes"] < 2:
+            parser.error("pangenome core-alpha must be in (0, 1) and min-genomes must be at least 2")
+        if getattr(args, "skip_derep", False) and "pangenomes" in args.type.split(","):
+            parser.error("--skip-derep only applies to genomes profiling; pangenomes needs dRep")
+        if "pangenomes" not in args.type.split(",") and values != PANGENOME_DEFAULTS:
+            print("WARNING: pangenome options are ignored unless pangenomes is included in --type")
+        pangenome_options = {"PANGENOME_" + name.upper(): value for name, value in values.items()}
 
     # Display ASCII logo before running any command or showing help
     display_drakkar()
@@ -783,6 +800,7 @@ def main():
             snakemake_flags=snakemake_flags,
             slurm_resources=slurm_resources,
             skip_derep=skip_derep,
+            pangenome_options=pangenome_options,
             subsample=getattr(args, "subsample", None) if args.command == "profiling" else None,
         )
 

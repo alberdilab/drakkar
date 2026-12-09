@@ -201,11 +201,15 @@ def run_snakemake_profiling(
     slurm_resources="",
     skip_derep=False,
     subsample=None,
+    pangenome_options=None,
 ):
     """ Run the profiling workflow """
 
     resource_overrides = resource_config(memory_multiplier, time_multiplier)
     default_resources = default_resource_args(memory_multiplier, time_multiplier, slurm_resources)
+    pangenome_config = ""
+    if pangenome_options and "pangenomes" in str(profiling_type).split(","):
+        pangenome_config = "".join(f"{key}={value} " for key, value in pangenome_options.items())
     snakemake_command = [
         "/bin/bash", "-c",
         f"module load {config_vars['SNAKEMAKE_MODULE']} && "
@@ -215,7 +219,7 @@ def run_snakemake_profiling(
         f"--workflow-profile {PACKAGE_DIR / 'profile' / profile} "
         f"--configfile {CONFIG_PATH} "
         f"--config package_dir={PACKAGE_DIR} project_name={project_name} workflow={workflow} profiling_type={profiling_type} output_dir={output_dir} fraction={fraction} DREP_ANI={ani} subsample={shlex.quote(subsample or '')} "
-        f"IGNORE_QUALITY={ignore_quality} QUALITY_FILE={bool(quality_file)} SKIP_DEREP={bool(skip_derep)} {resource_overrides}"
+        f"IGNORE_QUALITY={ignore_quality} QUALITY_FILE={bool(quality_file)} SKIP_DEREP={bool(skip_derep)} {resource_overrides}{pangenome_config}"
         f"{default_resources}"
         f"--conda-prefix {env_path} "
         f"--use-conda "

@@ -93,6 +93,27 @@ def add_bin_filter_arguments(parser):
     )
 
 
+PANGENOME_DEFAULTS = {
+    "identity": 0.80, "coverage": 0.80, "cov_mode": 0, "sensitivity": 7.5,
+    "core": 0.95, "softcore": 0.90, "shell": 0.15, "core_alpha": 0.05,
+    "min_genomes": 5, "merge_fragments": True, "split_paralogs": True,
+    "flag_contamination": True,
+}
+
+
+def add_pangenome_arguments(parser):
+    for name, default in PANGENOME_DEFAULTS.items():
+        option = "--pangenome-" + name.replace("_", "-")
+        kwargs = {"default": default, "help": f"Pangenome {name.replace('_', ' ')}. Default: {default}"}
+        if isinstance(default, bool):
+            kwargs["action"] = argparse.BooleanOptionalAction
+        else:
+            kwargs["type"] = type(default)
+            if name == "cov_mode":
+                kwargs["choices"] = (0, 1, 2)
+        parser.add_argument(option, **kwargs)
+
+
 def build_parser():
     parser = RichArgumentParser(
         prog="drakkar",
@@ -147,6 +168,7 @@ def build_parser():
         action="store_true",
         help="Write pplacer intermediate files to disk instead of memory, reducing peak RAM at the cost of speed.",
     )
+    add_pangenome_arguments(subparser_complete)
     add_annotation_filter_arguments(subparser_complete)
     add_bin_filter_arguments(subparser_complete)
     subparser_complete.add_argument("-c", "--multicoverage", action="store_true", help="Map samples sharing the same coverage group to each other's individual assemblies")
@@ -217,6 +239,7 @@ def build_parser():
     subparser_profiling.add_argument("--subsample", type=subsample_option, help="Subsample supplied read pairs: fraction (0.25), target pairs (50M), or total bases (10Gb)")
     subparser_profiling.add_argument("-o", "--output", required=False, default=os.getcwd(), help="Output directory. Default is the directory from which drakkar is called.")
     subparser_profiling.add_argument("-t", "--type", required=False, default="genomes", help="Either genomes or pangenomes profiling type. Default: genomes")
+    add_pangenome_arguments(subparser_profiling)
     subparser_profiling.add_argument("-f", "--fraction", required=False, action='store_true', help="Calculate microbial fraction using singlem")
     subparser_profiling.add_argument("-a", "--ani", required=False, type=float, default=0.98, help="ANI threshold for dRep dereplication (-sa). Default: 0.98")
     subparser_profiling.add_argument("-n", "--ignore_quality", action="store_true", help="Pass --ignoreGenomeQuality to dRep during profiling")
@@ -526,6 +549,7 @@ def build_parser():
         sections=[
             ("Input Sources", ["input", "file", "reference", "reference_index"]),
             ("Workflow Scope", ["mode", "binners", "type", "annotation_type", "gtdb_version", "gtdb_scratch", "annotation_evalue", "annotation_identity", "annotation_query_coverage", "annotation_target_coverage", "min_completeness", "max_contamination", "min_bin_length", "max_bin_length", "multicoverage", "fraction", "nonpareil", "sanitize", "subsample", "ani"]),
+            ("Pangenome Settings", ["pangenome_" + name for name in PANGENOME_DEFAULTS]),
             ("Run Configuration", ["output", "env_path", "profile", "overwrite", "skip_benchmark", "skip_database_check", "allow_database_change", "allow_annotation_change", "rebuild_stale_annotations"]),
             ("Resource Scaling", ["memory_multiplier", "time_multiplier"]),
             ("Snakemake Overrides", ["snakemake_latency_wait", "snakemake_jobs", "snakemake_cores", "snakemake_executor", "snakemake_retries", "snakemake_rerun_incomplete", "snakemake_keep_going"]),
@@ -583,6 +607,7 @@ def build_parser():
         sections=[
             ("Input Sources", ["bins_dir", "bins_file", "reads_dir", "reads_file"]),
             ("Analysis Settings", ["type", "fraction", "subsample", "ani", "ignore_quality", "quality"]),
+            ("Pangenome Settings", ["pangenome_" + name for name in PANGENOME_DEFAULTS]),
             ("Run Configuration", ["output", "env_path", "profile", "overwrite", "skip_benchmark", "skip_database_check", "allow_database_change", "allow_annotation_change", "rebuild_stale_annotations"]),
             ("Resource Scaling", ["memory_multiplier", "time_multiplier"]),
             ("Snakemake Overrides", ["snakemake_latency_wait", "snakemake_jobs", "snakemake_cores", "snakemake_executor", "snakemake_retries", "snakemake_rerun_incomplete", "snakemake_keep_going"]),
