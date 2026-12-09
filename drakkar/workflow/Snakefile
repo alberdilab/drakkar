@@ -365,10 +365,9 @@ if WORKFLOW == "profiling":
             *([f"{OUTPUT_DIR}/profiling_genomes.tsv"] if "genomes" in PROFILING_TYPE else []),
             *([f"{OUTPUT_DIR}/dereplicating.tsv"] if "genomes" in PROFILING_TYPE else []),
             *([f"{OUTPUT_DIR}/profiling_genomes/singlem/microbial_fraction.tsv"] if ("genomes" in PROFILING_TYPE and FRACTION) else []),
-            *([f"{OUTPUT_DIR}/profiling_genomes/genome_gene.csv"] if "pangenomes" in PROFILING_TYPE else []),
-            *([f"{OUTPUT_DIR}/profiling_pangenomes/final/final.tsv"] if "pangenomes" in PROFILING_TYPE else [])
+            *([f"{OUTPUT_DIR}/profiling_pangenomes/final/{name}" for name in ("families.tsv.xz", "summary.tsv", "genes.tsv.xz")] if "pangenomes" in PROFILING_TYPE else [])
 
-    if "genomes" in PROFILING_TYPE:
+    if "genomes" in PROFILING_TYPE or "pangenomes" in PROFILING_TYPE:
         include: "rules/profiling_genomes.smk"
 
     if SAMPLE_TO_SUBSAMPLE and "genomes" in PROFILING_TYPE:

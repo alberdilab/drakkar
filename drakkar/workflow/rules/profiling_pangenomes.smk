@@ -1,187 +1,185 @@
-####
-# Config variables
-####
+import csv
+import re
+import shlex
+import sys
+from pathlib import Path
 
 PACKAGE_DIR = config["package_dir"]
+sys.path.insert(0, str(Path(PACKAGE_DIR) / "workflow" / "scripts"))
+from pg_aggregate import validate_bin_names
 
-# Software modules
-DREP_MODULE = config["DREP_MODULE"]
-BOWTIE2_MODULE = config["BOWTIE2_MODULE"]
-SAMTOOLS_MODULE = config["SAMTOOLS_MODULE"]
+PG_PRODIGAL_MODULE = str(config["PRODIGAL_MODULE"])
+PG_MMSEQS_MODULE = str(config["MMSEQS2_MODULE"])
+PG_MIN_GENOMES = int(config.get("PANGENOME_MIN_GENOMES", 5))
+PG_BATCH_SIZE = int(config.get("PANGENOME_BATCH_GENOMES", 60))
 
-####
-# Workflow rules
-####
 
-# Predict genes from all MAGs
-rule prodigal:
-    input:
-        lambda wildcards: BINS_TO_FILES[wildcards.bin]
+def pg_enabled(key):
+    return str(config.get(key, True)).strip().lower() in ("true", "1", "yes", "on")
+
+
+def pg_table(path):
+    with open(path, newline="") as handle:
+        return list(csv.DictReader(handle, delimiter="\t"))
+
+
+def pg_checkpoint(wildcards):
+    return checkpoints.pg_clusters.get().output
+
+
+def pg_batches(wildcards):
+    result = pg_checkpoint(wildcards)
+    return [f"{OUTPUT_DIR}/profiling_pangenomes/batches/{row['batch']}.done" for row in pg_table(result.batches)]
+
+
+def pg_batch_proteins(wildcards):
+    result = pg_checkpoint(wildcards)
+    selected = next(row['clusters'].split(',') for row in pg_table(result.batches) if row['batch'] == wildcards.batch)
+    names = [name for row in pg_table(result.clusters) if row['cluster'] in selected for name in row['genomes'].split(',')]
+    return [f"{OUTPUT_DIR}/profiling_pangenomes/prodigal/{name}.faa" for name in names]
+
+
+rule pg_prodigal:
+    input: lambda wildcards: BINS_TO_FILES[wildcards.bin]
     output:
-        nt=f"{OUTPUT_DIR}/profiling_pangenomes/prodigal/{{bin}}.fna",
-        aa=f"{OUTPUT_DIR}/profiling_pangenomes/prodigal/{{bin}}.faa"
-    params:
-        prodigal_module={PRODIGAL_MODULE}
-    resources:
-        mem_mb=lambda wildcards, input, attempt: cap_mem_mb(max(8*1024, int(input.size_mb * 5)) * 2 ** (attempt - 1)),
-        runtime=lambda wildcards, input, attempt: cap_runtime(max(15, int(input.size_mb / 1024 * 3)) * 2 ** (attempt - 1))
+        aa=f"{OUTPUT_DIR}/profiling_pangenomes/prodigal/{{bin}}.faa",
+        nt=f"{OUTPUT_DIR}/profiling_pangenomes/prodigal/{{bin}}.fna"
+    wildcard_constraints: bin="[A-Za-z0-9._-]+"
+    log: f"{OUTPUT_DIR}/profiling_pangenomes/logs/prodigal_{{bin}}.log"
+    params: prodigal_module=PG_PRODIGAL_MODULE
     threads: 1
+    resources:
+        mem_mb=lambda wildcards, input, attempt: cap_mem_mb(max(1024, int(input.size_mb * 5)) * 2 ** (attempt - 1)),
+        runtime=lambda wildcards, input, attempt: cap_runtime(max(15, int(input.size_mb / 10)) * 2 ** (attempt - 1))
     shell:
-        """
+        r"""
+        mkdir -p $(dirname {output.aa:q}) $(dirname {log:q})
+        tmp=$(mktemp -d "${{TMPDIR:-/tmp}}/pg_prodigal.XXXXXX")
+        trap 'rm -rf "$tmp"' EXIT
         module purge
         module load {params.prodigal_module}
-        prodigal -i {input} -d {output.nt} -a {output.aa}
+        if [[ {input:q} == *.gz ]]; then gzip -dc {input:q} > "$tmp/genome.fa"; else cp {input:q} "$tmp/genome.fa"; fi
+        b={wildcards.bin:q}
+        prodigal -q -o /dev/null -i "$tmp/genome.fa" -a "$tmp/aa" -d "$tmp/nt" > {log:q} 2>&1
+        sed "s/^>/>${{b}}^/" "$tmp/aa" > {output.aa:q}.tmp
+        sed "s/^>/>${{b}}^/" "$tmp/nt" > {output.nt:q}.tmp
+        mv {output.aa:q}.tmp {output.aa:q}
+        mv {output.nt:q}.tmp {output.nt:q}
         """
 
-# Create a reference table with genome and gene names to trace origin of genes
-rule create_genome_gene_table:
-    input:
-        expand(f"{OUTPUT_DIR}/profiling_pangenomes/prodigal/{{bin}}.fna", bin=bins)
-    output:
-        f"{OUTPUT_DIR}/profiling_pangenomes/genome_gene.csv"
-    shell:
-        """
-        python {params.package_dir}/workflow/scripts/genome_gene_table.py {input} {output}
-        """
 
-checkpoint dereplicate:
-    input:
-        genomes=expand("{bin_path}", bin_path=BINS_TO_FILES.values()),
-        metadata=f"{OUTPUT_DIR}/cataloging/final/all_bin_metadata.csv"
+checkpoint pg_clusters:
+    input: Cdb=lambda wildcards: checkpoints.dereplicate.get().output.Cdb
     output:
-        Cdb=f"{OUTPUT_DIR}/profiling_pangenomes/drep/data_tables/Cdb.csv",
-        Bdb=f"{OUTPUT_DIR}/profiling_pangenomes/drep/data_tables/Bdb.csv",
-        Wdb=f"{OUTPUT_DIR}/profiling_pangenomes/drep/data_tables/Wdb.csv"
+        clusters=f"{OUTPUT_DIR}/profiling_pangenomes/clusters.tsv",
+        batches=f"{OUTPUT_DIR}/profiling_pangenomes/batches.tsv"
+    log: f"{OUTPUT_DIR}/profiling_pangenomes/logs/clusters.log"
+    threads: 1
+    resources:
+        mem_mb=lambda wildcards, input, attempt: cap_mem_mb(1024 * 2 ** (attempt - 1)),
+        runtime=lambda wildcards, input, attempt: cap_runtime(15 * 2 ** (attempt - 1))
+    localrule: True
+    run:
+        if PG_BATCH_SIZE < 1:
+            raise ValueError("PANGENOME_BATCH_GENOMES must be positive")
+        def norm(value):
+            value = os.path.basename(str(value))
+            return re.sub(r'\.(fa|fna|fasta)$', '', re.sub(r'\.gz$', '', value, flags=re.I), flags=re.I)
+        validate_bin_names(BINS_TO_FILES)
+        mapping = {}
+        for name, path in BINS_TO_FILES.items():
+            key = norm(path)
+            if key in mapping:
+                raise ValueError(f"Ambiguous genome filename: {key}")
+            mapping[key] = name
+        groups = {}
+        cluster_ids = {}
+        with open(input.Cdb, newline='') as handle:
+            for row in csv.DictReader(handle):
+                cluster = 'C' + re.sub(r'[^A-Za-z0-9]', '_', row['secondary_cluster'])
+                if cluster in cluster_ids and cluster_ids[cluster] != row['secondary_cluster']:
+                    raise ValueError(f"Cluster names collide after sanitizing: {cluster}")
+                cluster_ids[cluster] = row['secondary_cluster']
+                key = norm(row['genome'])
+                if key not in mapping:
+                    raise ValueError(f"Genome in Cdb has no matching bin file: {row['genome']}")
+                name = mapping[key]
+                groups.setdefault(cluster, []).append(name)
+        if not groups:
+            raise ValueError('dRep produced no clusters')
+        Path(output.clusters).parent.mkdir(parents=True, exist_ok=True)
+        Path(log[0]).parent.mkdir(parents=True, exist_ok=True)
+        with open(str(output.clusters) + '.tmp', 'w', newline='') as handle:
+            writer = csv.writer(handle, delimiter='\t'); writer.writerow(['cluster', 'n_genomes', 'genomes'])
+            for name, genomes in sorted(groups.items()): writer.writerow([name, len(genomes), ','.join(sorted(genomes))])
+        batches, current, count = [], [], 0
+        for name, genomes in sorted(groups.items()):
+            if len(genomes) < PG_MIN_GENOMES: continue
+            if current and count + len(genomes) > PG_BATCH_SIZE:
+                batches.append(current); current, count = [], 0
+            current.append(name); count += len(genomes)
+        if current: batches.append(current)
+        with open(str(output.batches) + '.tmp', 'w', newline='') as handle:
+            writer = csv.writer(handle, delimiter='\t'); writer.writerow(['batch', 'clusters'])
+            for i, batch in enumerate(batches, 1): writer.writerow([f'B{i:06d}', ','.join(batch)])
+        os.replace(str(output.clusters) + '.tmp', output.clusters)
+        os.replace(str(output.batches) + '.tmp', output.batches)
+        Path(log[0]).write_text(f'{len(groups)} clusters, {len(batches)} batches\n')
+
+
+rule pg_families_batch:
+    input:
+        clusters=lambda wildcards: pg_checkpoint(wildcards).clusters,
+        batches=lambda wildcards: pg_checkpoint(wildcards).batches,
+        proteins=pg_batch_proteins,
+        metadata=lambda wildcards: f"{OUTPUT_DIR}/cataloging/final/all_bin_metadata.csv" if (QUALITY_FILE or not IGNORE_QUALITY) else []
+    output: f"{OUTPUT_DIR}/profiling_pangenomes/batches/{{batch}}.done"
+    wildcard_constraints: batch="B[0-9]+"
+    log: f"{OUTPUT_DIR}/profiling_pangenomes/logs/batch_{{batch}}.log"
     params:
-        drep_module={DREP_MODULE},
-        outdir=f"{OUTPUT_DIR}/profiling_pangenomes/drep/"
+        module=PG_MMSEQS_MODULE,
+        script=f"{PACKAGE_DIR}/workflow/scripts/pg_run_batch.py",
+        prodigal=f"{OUTPUT_DIR}/profiling_pangenomes/prodigal",
+        clusters=f"{OUTPUT_DIR}/profiling_pangenomes/clusters",
+        metadata=lambda wildcards, input: "--metadata " + shlex.quote(str(input.metadata)) if input.metadata else "",
+        options=' '.join('--' + key + ' ' + shlex.quote(str(config.get(config_key, default))) for key, config_key, default in [('identity','PANGENOME_IDENTITY',.8), ('coverage','PANGENOME_COVERAGE',.8), ('cov-mode','PANGENOME_COV_MODE',0), ('sensitivity','PANGENOME_SENSITIVITY',7.5), ('core','PANGENOME_CORE',.95), ('softcore','PANGENOME_SOFTCORE',.9), ('shell','PANGENOME_SHELL',.15), ('core-alpha','PANGENOME_CORE_ALPHA',.05), ('min-genomes','PANGENOME_MIN_GENOMES',5)]) + ' ' + ' '.join('--' + name for name, key in [('merge-fragments','PANGENOME_MERGE_FRAGMENTS'), ('split-paralogs','PANGENOME_SPLIT_PARALOGS'), ('flag-contamination','PANGENOME_FLAG_CONTAMINATION')] if pg_enabled(key))
     threads: 8
     resources:
-        mem_mb=lambda wildcards, input, attempt: cap_mem_mb(max(8*1024, int(input.size_mb * 10)) * 2 ** (attempt - 1)),
-        runtime=lambda wildcards, input, attempt: cap_runtime(max(15, int(input.size_mb / 1024 * 20)) * 2 ** (attempt - 1))
-    message: "Dereplicating bins using dRep..."
+        mem_mb=lambda wildcards, input, attempt: cap_mem_mb(max(4096, int(input.size_mb * 10)) * 2 ** (attempt - 1)),
+        runtime=lambda wildcards, input, attempt: cap_runtime(max(30, int(input.size_mb * 2)) * 2 ** (attempt - 1))
+    conda: f"{PACKAGE_DIR}/workflow/envs/pangenome.yaml"
     shell:
         """
+        mkdir -p $(dirname {log:q})
         module purge
-        module load {params.drep_module}
-        rm -rf {params.outdir}
-        dRep compare {params.outdir} -p {threads} -g {input.genomes} -sa 0.95 --genomeInfo {input.metadata}
+        module load {params.module}
+        ${{CONDA_PREFIX}}/bin/python {params.script:q} --clusters {input.clusters:q} --batches {input.batches:q} --batch {wildcards.batch:q} --prodigal {params.prodigal:q} {params.metadata} --memory-mb {resources.mem_mb} --output {params.clusters:q} --done {output:q} --threads {threads} {params.options} > {log:q} 2>&1
         """
 
-# Cluster original genomes into group of genomes to be dereplicated using mmseqs
-# Note this this a checkpoint. The outputs of this rule cannot be predicted, as
-# they depend on the content of the Cdb.csv file generated in the previous drep rule.
-# In consequence, the checkpoint forces snakemake to re-create the pipeline structure
-# and consider the new wildards. Note the use of functions to generate the dynamic
-# inputs for the direct dependencies of this rule in the subsequent steps.
 
-checkpoint cluster_genomes:
+rule pg_aggregate:
     input:
-        csv=f"{OUTPUT_DIR}/profiling_pangenomes/drep/data_tables/Cdb.csv",
-        nt=expand(f"{OUTPUT_DIR}/profiling_pangenomes/prodigal/{{bin}}.fna", bin=bins),
-        aa=expand(f"{OUTPUT_DIR}/profiling_pangenomes/prodigal/{{bin}}.faa", bin=bins)
+        clusters=lambda wildcards: pg_checkpoint(wildcards).clusters,
+        batches=pg_batches,
+        metadata=lambda wildcards: f"{OUTPUT_DIR}/cataloging/final/all_bin_metadata.csv" if (QUALITY_FILE or not IGNORE_QUALITY) else []
     output:
-        directory(f"{OUTPUT_DIR}/profiling_pangenomes/clusters")
-    run:
-        import pandas as pd
-        import os
-
-        # Read clustering information from the CSV
-        df = pd.read_csv(input.csv)
-        cluster_dict = df.groupby("secondary_cluster")["genome"].apply(list).to_dict()
-
-        os.makedirs(CLUSTER_DIR, exist_ok=True)
-
-        # Create cluster files by concatenating genomes
-        for cluster_id, genome_list in cluster_dict.items():
-            # Generate nucleotide sequences
-            cluster_file_nt = f"{OUTPUT_DIR}/profiling_pangenomes/clusters/cluster_{cluster_id}.fna"
-            with open(cluster_file_nt, "w") as out_file:
-                for genome_id in genome_list:
-                    prodigal_file = f"{PRODIGAL_DIR}/{genome_id}"
-                    if prodigal_file in input.nt:
-                        with open(prodigal_file, "r") as f:
-                            out_file.write(f.read())
-            # Generate amino acid sequences
-            cluster_file_aa = f"{OUTPUT_DIR}/profiling_pangenomes/clusters/cluster_{cluster_id}.faa"
-            with open(cluster_file_aa, "w") as out_file:
-                for genome_id in genome_list:
-                    genome_id_aa = genome_id.replace(".fna", ".faa")
-                    prodigal_file_aa = f"{PRODIGAL_DIR}/{genome_id_aa}"
-                    if prodigal_file_aa in input.aa:
-                        with open(prodigal_file_aa, "r") as f:
-                            out_file.write(f.read())
-
-# Functions to define the input files dynamically.
-
-def get_cluster_ids_from_csv(csv_path):
-    df = pd.read_csv(csv_path)
-    return df["secondary_cluster"].unique()
-
-## These functions return each file separately, and need to be combined with a lambda expression in the input
-
-def get_cluster_fna_sep(wildcards):
-    checkpoint_output = checkpoints.cluster_genomes.get(**wildcards).output[0]
-    cluster_ids = get_cluster_ids_from_csv(f"{OUTPUT_DIR}/profiling_pangenomes/drep/data_tables/Cdb.csv")
-    return f"{CLUSTER_DIR}/cluster_{wildcards.cluster_id}.fna"
-
-def get_gene_fna_sep(wildcards):
-    checkpoint_output = checkpoints.cluster_genomes.get(**wildcards).output[0]
-    cluster_ids = get_cluster_ids_from_csv(f"{OUTPUT_DIR}/profiling_pangenomes/drep/data_tables/Cdb.csv")
-    return f"{MMSEQS_DIR}/cluster_{wildcards.cluster_id}.fna"
-
-def get_gene_faa_sep(wildcards):
-    checkpoint_output = checkpoints.cluster_genomes.get(**wildcards).output[0]
-    cluster_ids = get_cluster_ids_from_csv(f"{OUTPUT_DIR}/profiling_pangenomes/drep/data_tables/Cdb.csv")
-    return f"{MMSEQS_DIR}/cluster_{wildcards.cluster_id}.faa"
-
-def get_gene_tsv_sep(wildcards):
-    checkpoint_output = checkpoints.cluster_genomes.get(**wildcards).output[0]
-    cluster_ids = get_cluster_ids_from_csv(f"{OUTPUT_DIR}/profiling_pangenomes/drep/data_tables/Cdb.csv")
-    return f"{MMSEQS_DIR}/cluster_{wildcards.cluster_id}.tsv"
-
-## These functions return a list of all desired files, and can be called directly in the input
-
-def get_gene_fna(wildcards):
-    checkpoint_output = checkpoints.cluster_genomes.get(**wildcards).output[0]
-    cluster_ids = get_cluster_ids_from_csv(f"{OUTPUT_DIR}/profiling_pangenomes/drep/data_tables/Cdb.csv")
-    return expand(f"{OUTPUT_DIR}/profiling_pangenomes/mmseqs/cluster_{{cluster_id}}.fna", cluster_id=cluster_ids)
-
-def get_gene_faa(wildcards):
-    checkpoint_output = checkpoints.cluster_genomes.get(**wildcards).output[0]
-    cluster_ids = get_cluster_ids_from_csv(f"{OUTPUT_DIR}/profiling_pangenomes/drep/data_tables/Cdb.csv")
-    return expand(f"{OUTPUT_DIR}/profiling_pangenomes/mmseqs/cluster_{{cluster_id}}.faa", cluster_id=cluster_ids)
-
-def get_gene_tsv(wildcards):
-    checkpoint_output = checkpoints.cluster_genomes.get(**wildcards).output[0]
-    cluster_ids = get_cluster_ids_from_csv(f"{OUTPUT_DIR}/profiling_pangenomes/drep/data_tables/Cdb.csv")
-    return expand(f"{OUTPUT_DIR}/profiling_pangenomes/mmseqs/cluster_{{cluster_id}}.tsv", cluster_id=cluster_ids)
-
-def get_kofams_tsv(wildcards):
-    checkpoint_output = checkpoints.cluster_genomes.get(**wildcards).output[0]
-    cluster_ids = get_cluster_ids_from_csv(f"{OUTPUT_DIR}/profiling_pangenomes/drep/data_tables/Cdb.csv")
-    return expand(f"{KOFAMS_DIR}/cluster_{{cluster_id}}.tsv", cluster_id=cluster_ids)
-
-####
-#### The rules below are only executed after the checkpoint
-####
-
-# Dereplicate the genes to obtain a list of reference genes for the cluster
-rule run_mmseqs:
-    input:
-        cluster_genes=lambda wildcards: get_cluster_fna_sep(wildcards)
-    output:
-        fna=f"{OUTPUT_DIR}/profiling_pangenomes/mmseqs/cluster_{{cluster_id}}.fna",
-        tsv=f"{OUTPUT_DIR}/profiling_pangenomes/mmseqs/cluster_{{cluster_id}}.tsv"
+        families=f"{OUTPUT_DIR}/profiling_pangenomes/final/families.tsv.xz",
+        summary=f"{OUTPUT_DIR}/profiling_pangenomes/final/summary.tsv",
+        genes=f"{OUTPUT_DIR}/profiling_pangenomes/final/genes.tsv.xz"
+    log: f"{OUTPUT_DIR}/profiling_pangenomes/logs/aggregate.log"
     params:
-        tmp=f"{OUTPUT_DIR}/profiling_pangenomes/mmseqs/cluster_{{cluster_id}}_tmp"
-    conda:
-        "environments/clustering.yml"
+        script=f"{PACKAGE_DIR}/workflow/scripts/pg_aggregate.py",
+        clusters=f"{OUTPUT_DIR}/profiling_pangenomes/clusters",
+        out=f"{OUTPUT_DIR}/profiling_pangenomes/final",
+        metadata=lambda wildcards, input: "--metadata " + shlex.quote(str(input.metadata)) if input.metadata else "",
+        min_genomes=PG_MIN_GENOMES
+    threads: 1
+    resources:
+        mem_mb=lambda wildcards, input, attempt: cap_mem_mb(max(1024, int(input.size_mb * 5)) * 2 ** (attempt - 1)),
+        runtime=lambda wildcards, input, attempt: cap_runtime(max(15, int(input.size_mb)) * 2 ** (attempt - 1))
+    conda: f"{PACKAGE_DIR}/workflow/envs/pangenome.yaml"
     shell:
         """
-        mmseqs easy-linclust {input.cluster_genes} {MMSEQS_DIR}/cluster_{wildcards.cluster_id}_output {params.tmp} --min-seq-id 0.8 --cov-mode 1 -c 0.8
-        rm {MMSEQS_DIR}/cluster_{wildcards.cluster_id}_output_all_seqs.fasta
-        mv {MMSEQS_DIR}/cluster_{wildcards.cluster_id}_output_rep_seq.fasta {output.fna}
-        mv {MMSEQS_DIR}/cluster_{wildcards.cluster_id}_output_cluster.tsv {output.tsv}
-        rm -rf {params.tmp}
+        mkdir -p $(dirname {log:q})
+        ${{CONDA_PREFIX}}/bin/python {params.script:q} --clusters {input.clusters:q} --input {params.clusters:q} --output {params.out:q} --min-genomes {params.min_genomes} {params.metadata} > {log:q} 2>&1
         """

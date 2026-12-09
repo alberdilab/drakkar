@@ -1,0 +1,114 @@
+"""Build and classify pangenomes for one batch of dRep clusters."""
+import argparse
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+import pandas as pd
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    for key in ('clusters', 'batches', 'batch', 'prodigal', 'output', 'done'):
+        p.add_argument('--' + key, required=True)
+    p.add_argument('--metadata')
+    p.add_argument('--memory-mb', type=int, default=4096)
+    p.add_argument('--genome-contamination-threshold', type=float, default=5.0)
+    p.add_argument('--mmseqs', default='mmseqs')
+    for key, default, kind in [('threads', 8, int), ('identity', .8, float), ('coverage', .8, float), ('cov-mode', 0, int), ('sensitivity', 7.5, float), ('core', .95, float), ('softcore', .9, float), ('shell', .15, float), ('core-alpha', .05, float), ('min-genomes', 5, int)]:
+        p.add_argument('--' + key, default=default, type=kind)
+    for key in ('merge-fragments', 'split-paralogs', 'flag-contamination'):
+        p.add_argument('--' + key, action='store_true')
+    a = p.parse_args()
+    scripts = Path(__file__).resolve().parent
+    clusters = pd.read_csv(a.clusters, sep='\t', dtype=str).set_index('cluster')
+    batches = pd.read_csv(a.batches, sep='\t', dtype=str).set_index('batch')
+    names = batches.loc[a.batch, 'clusters'].split(',')
+    done = Path(a.done)
+    done.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='pg_', dir=os.environ.get('TMPDIR')) as tmp:
+        tmp = Path(tmp)
+        for cluster in names:
+            dest = Path(a.output) / cluster
+            dest.mkdir(parents=True, exist_ok=True)
+            log = dest / 'refinement.log'
+            log.write_text('cluster ' + cluster + '\n')
+            work = tmp / cluster
+            try:
+                genomes = clusters.loc[cluster, 'genomes'].split(',')
+                work = tmp / cluster
+                work.mkdir()
+                faa = [Path(a.prodigal) / (g + '.faa') for g in genomes]
+                combined = work / 'proteins.faa'
+                with combined.open('wb') as out:
+                    for path in faa:
+                        with path.open('rb') as src:
+                            shutil.copyfileobj(src, out)
+                (work / 'genomes.txt').write_text('\n'.join(genomes) + '\n')
+                metadata = a.metadata
+                if not metadata:
+                    warning = 'Warning: metadata unavailable; assuming completeness 100 and contamination 0 for all genomes'
+                    print(warning, file=sys.stderr)
+                    metadata = work / 'metadata.tsv'
+                    pd.DataFrame({'genome': genomes, 'completeness': 100, 'contamination': 0}).to_csv(metadata, sep='\t', index=False)
+                with log.open('w') as stream:
+                    stream.write('cluster ' + cluster + '\n')
+                    if not a.metadata: stream.write(warning + '\n')
+                    def run(cmd):
+                        stream.flush()
+                        result = subprocess.run([str(x) for x in cmd], stdout=stream, stderr=subprocess.PIPE, text=True)
+                        stream.write(result.stderr)
+                        stream.flush()
+                        if result.returncode:
+                            raise subprocess.CalledProcessError(result.returncode, cmd, stderr=result.stderr)
+                    def script(name, *args):
+                        run([sys.executable, scripts / ('pg_' + name + '.py'), *args])
+                    run([a.mmseqs, 'easy-cluster', combined, work / 'mmseqs', work / 'mmseqs_tmp', '--min-seq-id', a.identity, '-c', a.coverage, '--cov-mode', a.cov_mode, '-s', a.sensitivity, '--threads', a.threads, '--split-memory-limit', str(int(a.memory_mb * 0.7)) + 'M'])
+                    common = ['--cluster', cluster, '--genomes', work / 'genomes.txt', '--out-families', work / 'raw.tsv', '--out-matrix', work / 'matrix.tsv', '--out-genes', work / 'genes.tsv']
+                    script('build_families', '--mmseqs-tsv', work / 'mmseqs_cluster.tsv', *common)
+                    if a.merge_fragments or a.split_paralogs or a.flag_contamination:
+                        script('graph', 'coords', '--faa', *faa, '--out', work / 'coords.tsv')
+                    for enabled, step in [(a.merge_fragments, 'merge_fragments'), (a.split_paralogs, 'split_paralogs')]:
+                        if enabled:
+                            script(step, '--genes', work / 'genes.tsv', '--coords', work / 'coords.tsv', '--out-genes', work / 'next.tsv', '--out-log', work / (step + '.tsv'))
+                            with (work / (step + '.tsv')).open() as details:
+                                stream.write('\n' + step + '\n' + details.read())
+                            os.replace(work / 'next.tsv', work / 'genes.tsv')
+                    if a.merge_fragments or a.split_paralogs:
+                        shutil.copyfile(work / 'raw.tsv', work / 'previous.tsv')
+                        script('build_families', '--from-genes', work / 'genes.tsv', '--prev-families', work / 'previous.tsv', '--coords', work / 'coords.tsv', *common[:-1], work / 'rebuilt_genes.tsv')
+                        os.replace(work / 'rebuilt_genes.tsv', work / 'genes.tsv')
+                    flags = []
+                    if a.flag_contamination:
+                        script('flag_contamination', '--genes', work / 'genes.tsv', '--coords', work / 'coords.tsv', '--genome-contamination', metadata, '--genome-contamination-threshold', a.genome_contamination_threshold, '--out-flags', work / 'flags.tsv', '--out-contigs', work / 'contigs.tsv')
+                        flags = ['--contamination', work / 'flags.tsv']
+                    script('classify', '--matrix', work / 'matrix.tsv', '--completeness', metadata, '--cluster', cluster, '--out-families', work / 'families.tsv', '--out-summary', work / 'summary.tsv', '--core', a.core, '--softcore', a.softcore, '--shell', a.shell, '--core-alpha', a.core_alpha, '--min-genomes', a.min_genomes, *flags)
+                    classified = pd.read_csv(work / 'families.tsv', sep='\t')
+                    raw = pd.read_csv(work / 'raw.tsv', sep='\t').drop(columns=['n_genomes'], errors='ignore')
+                    classified.merge(raw, on='family', validate='one_to_one').to_csv(work / 'families.tsv', sep='\t', index=False)
+                for name in ('families.tsv', 'matrix.tsv', 'genes.tsv', 'summary.tsv'):
+                    if not (work / name).is_file() or (work / name).stat().st_size == 0:
+                        raise ValueError(f'Missing or empty output: {work / name}')
+                    stage = dest / (name + '.tmp')
+                    shutil.copyfile(work / name, stage)
+                    os.replace(stage, dest / name)
+                for name in ('merge_fragments.tsv', 'split_paralogs.tsv', 'contigs.tsv', 'flags.tsv'):
+                    if (work / name).exists(): shutil.copyfile(work / name, dest / name)
+                shutil.rmtree(work)
+            except Exception as exc:
+                if isinstance(exc, subprocess.CalledProcessError) and exc.stderr:
+                    print(exc.stderr, file=sys.stderr)
+                for name in ('merge_fragments.tsv', 'split_paralogs.tsv', 'contigs.tsv', 'flags.tsv'):
+                    if (work / name).exists(): shutil.copyfile(work / name, dest / name)
+                print(''.join(log.read_text().splitlines(keepends=True)[-100:]), file=sys.stderr)
+                raise RuntimeError(f'Cluster {cluster} failed: {exc}') from exc
+    marker = done.with_suffix('.tmp')
+    marker.write_text('done\n')
+    os.replace(marker, done)
+
+
+if __name__ == '__main__':
+    main()

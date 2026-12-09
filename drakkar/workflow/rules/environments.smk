@@ -8,7 +8,7 @@
 # run ends with "Nothing to be done".
 PACKAGE_DIR = config["package_dir"]
 
-ENVIRONMENTS_TARGET = "drakkar_environments/env10.txt"
+ENVIRONMENTS_TARGET = "drakkar_environments/env11.txt"
 
 rule env1:
     output:
@@ -147,3 +147,10 @@ rule env10:
         echo "Created conda environment for AMR digestion"
         touch {output}
         """
+
+rule env11:
+    input: "drakkar_environments/env10.txt"
+    output: "drakkar_environments/env11.txt"
+    threads: 1
+    conda: f"{PACKAGE_DIR}/workflow/envs/pangenome.yaml"
+    shell: "touch {output}"
