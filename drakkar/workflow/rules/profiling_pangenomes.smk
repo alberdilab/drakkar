@@ -156,8 +156,8 @@ rule pg_families_batch:
         options=' '.join('--' + key + ' ' + shlex.quote(str(config.get(config_key, default))) for key, config_key, default in [('min-homology','PANGENOME_MIN_HOMOLOGY',.3), ('identity','PANGENOME_IDENTITY',.8), ('coverage','PANGENOME_COVERAGE',.8), ('cov-mode','PANGENOME_COV_MODE',0), ('sensitivity','PANGENOME_SENSITIVITY',7.5), ('core','PANGENOME_CORE',.95), ('softcore','PANGENOME_SOFTCORE',.9), ('shell','PANGENOME_SHELL',.15), ('core-alpha','PANGENOME_CORE_ALPHA',.05), ('min-genomes','PANGENOME_MIN_GENOMES',5)]) + ' ' + ' '.join('--' + name for name, key in [('merge-fragments','PANGENOME_MERGE_FRAGMENTS'), ('split-paralogs','PANGENOME_SPLIT_PARALOGS'), ('flag-contamination','PANGENOME_FLAG_CONTAMINATION')] if pg_enabled(key))
     threads: 8
     resources:
-        mem_mb=lambda wildcards, input, attempt: cap_mem_mb(max(4096, int(input.size_mb * 10)) * 2 ** (attempt - 1)),
-        runtime=lambda wildcards, input, attempt: cap_runtime(max(30, int(input.size_mb * 2)) * 2 ** (attempt - 1))
+        mem_mb=lambda wildcards, input, attempt: cap_mem_mb(max(4096, int(1024 + input.size_mb * 12)) * 2 ** (attempt - 1)),
+        runtime=lambda wildcards, input, attempt: cap_runtime(max(30, int(input.size_mb * 0.25)) * 2 ** (attempt - 1))
     conda: f"{PACKAGE_DIR}/workflow/envs/pangenome.yaml"
     shell:
         """
@@ -259,7 +259,7 @@ if PG_ANNOTATE:
             table=PG_CLUSTERS_TSV, batches_table=PG_BATCHES_TSV
         threads: 1
         resources:
-            mem_mb=lambda wildcards, attempt: cap_mem_mb(4096 * 2 ** (attempt - 1)),
+            mem_mb=lambda wildcards, attempt: cap_mem_mb(1024 * 2 ** (attempt - 1)),
             runtime=lambda wildcards, attempt: cap_runtime(30 * 2 ** (attempt - 1))
         conda: f"{PACKAGE_DIR}/workflow/envs/pangenome.yaml"
         shell:
@@ -339,7 +339,7 @@ if PG_ANNOTATE:
             threads: 4
             resources:
                 mem_mb=lambda wildcards, attempt: cap_mem_mb(2048 * 2 ** (attempt - 1)),
-                runtime=lambda wildcards, input, threads, attempt: cap_runtime(max(20, int(input.size_mb * 200 / threads * 1.5)) * 2 ** (attempt - 1))
+                runtime=lambda wildcards, input, threads, attempt: cap_runtime(max(30, int(input.size_mb * 250 / threads * 1.5)) * 2 ** (attempt - 1))
             shell:
                 """
                 mkdir -p $(dirname {output:q}) $(dirname {log:q})
@@ -375,10 +375,10 @@ if PG_ANNOTATE:
             output: PG_SOURCE_FILES["cazy"]
             log: f"{OUTPUT_DIR}/profiling_pangenomes/logs/annotate_cazy.log"
             params: db=PG_CAZY_DB, faa=PG_REPS, out=f"{PG_ANNOTATING}/cazy"
-            threads: 8
+            threads: 4
             resources:
-                mem_mb=lambda wildcards, attempt: cap_mem_mb(8192 * 2 ** (attempt - 1)),
-                runtime=lambda wildcards, input, threads, attempt: cap_runtime(max(30, int(input.size_mb * 10 / threads)) * 2 ** (attempt - 1))
+                mem_mb=lambda wildcards, attempt: cap_mem_mb(2048 * 2 ** (attempt - 1)),
+                runtime=lambda wildcards, attempt: cap_runtime(30 * 2 ** (attempt - 1))
             conda: f"{PACKAGE_DIR}/workflow/envs/annotating_function_dbcan.yaml"
             shell:
                 """
@@ -403,8 +403,8 @@ if PG_ANNOTATE:
             options=" ".join(shlex.quote(value) for value in PG_MERGE_OPTIONS), sources=PG_SOURCES, thresholds=PG_THRESHOLDS
         threads: 1
         resources:
-            mem_mb=lambda wildcards, input, attempt: cap_mem_mb(max(2048, int(input.size_mb * 30)) * 2 ** (attempt - 1)),
-            runtime=lambda wildcards, input, attempt: cap_runtime(max(15, int(input.size_mb * 0.5)) * 2 ** (attempt - 1))
+            mem_mb=lambda wildcards, input, attempt: cap_mem_mb(max(2048, int(input.size_mb * 8)) * 2 ** (attempt - 1)),
+            runtime=lambda wildcards, input, attempt: cap_runtime(max(15, int(input.size_mb * 0.1)) * 2 ** (attempt - 1))
         conda: f"{PACKAGE_DIR}/workflow/envs/annotating_function.yaml"
         shell:
             """
@@ -427,8 +427,8 @@ if PG_ANNOTATE:
             clusters=f"{OUTPUT_DIR}/profiling_pangenomes/clusters", sources=PG_SOURCES
         threads: 1
         resources:
-            mem_mb=lambda wildcards, input, attempt: cap_mem_mb(4096 * 2 ** (attempt - 1)),
-            runtime=lambda wildcards, input, attempt: cap_runtime(max(30, int(input.size_mb * 2)) * 2 ** (attempt - 1))
+            mem_mb=lambda wildcards, input, attempt: cap_mem_mb(max(2048, int(input.size_mb * 4)) * 2 ** (attempt - 1)),
+            runtime=lambda wildcards, input, attempt: cap_runtime(max(15, int(input.size_mb * 0.2)) * 2 ** (attempt - 1))
         conda: f"{PACKAGE_DIR}/workflow/envs/pangenome.yaml"
         shell:
             """

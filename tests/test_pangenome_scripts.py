@@ -79,6 +79,28 @@ class PangenomeTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 classify.classify(matrix, comp, "sp", out, summary, core=0.8)
 
+    def test_large_cluster_soft_core(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            matrix, comp, out, summary = [root / x for x in ('matrix', 'comp.csv', 'out', 'summary')]
+            names = [f'g{i}' for i in range(200)]
+            rng = np.random.default_rng(42)
+            fractions = [.99, .97, .93, .91, .85, .5, .1, .02]
+            # Plant each prevalence exactly, then simulate independent detection.
+            rows = []
+            for fraction in fractions:
+                present = np.zeros(200, dtype=int)
+                present[rng.choice(200, size=round(200 * fraction), replace=False)] = 1
+                rows.append(present * (rng.random(200) < .88))
+            data = pd.DataFrame(rows, columns=names)
+            data.insert(0, 'family', [f'f{i}' for i in range(len(rows))])
+            data.to_csv(matrix, sep='\t', index=False)
+            pd.DataFrame({'genome': names, 'completeness': [88] * 200}).to_csv(comp, index=False)
+            classify.classify(matrix, comp, 'sp', out, summary)
+            result = pd.read_csv(out, sep='\t')
+            self.assertEqual(result['class'].tolist(), ['core', 'core', 'core', 'soft_core', 'soft_core', 'shell', 'cloud', 'cloud'])
+            self.assertEqual(result.columns.get_loc('softcore_pvalue'), result.columns.get_loc('core_pvalue') + 1)
+
     def test_clipping_and_flags(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

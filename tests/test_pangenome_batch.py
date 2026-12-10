@@ -20,7 +20,18 @@ class BatchTest(unittest.TestCase):
             stub = root / 'mmseqs'
             stub.write_text('#!/bin/sh\nprintf "g1^contig_1\\tg1^contig_1\\n" > "${3}_cluster.tsv"\n')
             stub.chmod(0o755)
-            subprocess.run([sys.executable, str(SCRIPTS / 'pg_run_batch.py'), '--clusters', str(root/'clusters.tsv'), '--batches', str(root/'batches.tsv'), '--batch', 'B000001', '--prodigal', d, '--metadata', str(root/'metadata.csv'), '--output', str(root/'out'), '--done', str(root/'batch.done'), '--mmseqs', str(stub), '--merge-fragments', '--split-paralogs', '--flag-contamination'], check=True)
+            result = subprocess.run([sys.executable, str(SCRIPTS / 'pg_run_batch.py'), '--clusters', str(root/'clusters.tsv'), '--batches', str(root/'batches.tsv'), '--batch', 'B000001', '--prodigal', d, '--metadata', str(root/'metadata.csv'), '--output', str(root/'out'), '--done', str(root/'batch.done'), '--mmseqs', str(stub), '--merge-fragments', '--split-paralogs', '--flag-contamination'], check=True, text=True, capture_output=True)
+            stages = ('protein concatenation', 'mmseqs', 'build families', 'graph coords',
+                      'merge fragments', 'split paralogs', 'rebuild', 'flag contamination',
+                      'classify', 'copy outputs')
+            lines = result.stdout.splitlines()
+            self.assertEqual(len(lines), 2 * len(stages) + 2)
+            for i, stage in enumerate(stages):
+                self.assertRegex(lines[2*i], rf'^\[\d{{4}}-\d\d-\d\d \d\d:\d\d:\d\d\] C1 {stage} start$')
+                self.assertRegex(lines[2*i+1], rf'C1 {stage} done in [0-9.]+s$')
+            self.assertIn('C1 summary genomes=1 genes=1 families=1 merges=0 rejected_merges=0 splits=0 flagged_families=0', lines[-2])
+            self.assertIn('unclassified=1', lines[-2])
+            self.assertRegex(lines[-1], r'batch done in [0-9.]+s$')
             self.assertTrue((root/'out/C1/merge_rejected.tsv').is_file())
             for name in ('families.tsv', 'matrix.tsv', 'genes.tsv', 'summary.tsv', 'refinement.log'):
                 self.assertTrue((root/'out/C1'/name).is_file())

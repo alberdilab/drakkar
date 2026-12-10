@@ -29,7 +29,7 @@ def main():
     out = Path(a.output)
     out.mkdir(parents=True, exist_ok=True)
     defaults = {
-        'families': ['cluster', 'family', 'n_genomes', 'observed_frequency', 'expected_frequency_if_universal', 'corrected_frequency', 'core_pvalue', 'class', 'low_confidence', 'representative', 'n_genes', 'mean_copy_number', 'max_copy_number', 'n_paralog_genomes'],
+        'families': ['cluster', 'family', 'n_genomes', 'observed_frequency', 'expected_frequency_if_universal', 'corrected_frequency', 'core_pvalue', 'softcore_pvalue', 'class', 'low_confidence', 'representative', 'n_genes', 'mean_copy_number', 'max_copy_number', 'n_paralog_genomes'],
         'genes': ['cluster', 'gene', 'genome', 'family'],
         'summary': ['cluster', 'n_genomes', 'n_families', 'n_core', 'n_soft_core', 'n_shell', 'n_cloud', 'n_unclassified', 'mean_completeness', 'status']}
     for name in ('families', 'summary', 'genes'):

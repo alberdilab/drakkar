@@ -45,18 +45,25 @@ class WorkflowTest(unittest.TestCase):
 
     def test_annotation_resources(self):
         workflow = (ROOT/'rules/profiling_pangenomes.smk').read_text()
-        for source in ('kegg_chunk', 'pfam_chunk', 'cazy'):
+        for source in ('kegg_chunk', 'pfam_chunk'):
             block = re.search(rf'^\s*rule pg_annotate_{source}:.*?(?=^\s*(?:rule|checkpoint) \w+:|\Z)', workflow, re.M | re.S).group(0)
             self.assertNotIn('input.size_mb * 1024', block)
             self.assertIn('/ threads', block)
+        for name, expected in (
+                ('pg_families_batch', ('max(4096, int(1024 + input.size_mb * 12))', 'max(30, int(input.size_mb * 0.25))')),
+                ('pg_reps_faa', ('cap_mem_mb(1024 * 2 ** (attempt - 1))', 'cap_runtime(30 * 2 ** (attempt - 1))')),
+                ('pg_annotate_cazy', ('threads: 4', 'cap_mem_mb(2048 * 2 ** (attempt - 1))', 'cap_runtime(30 * 2 ** (attempt - 1))'))):
+            block = re.search(rf'^\s*rule {name}:.*?(?=^\s*(?:rule|checkpoint) \w+:|\Z)', workflow, re.M | re.S).group(0)
+            for value in expected:
+                self.assertIn(value, block)
         self.assertIn('--batches-table {params.batches_table:q}', workflow)
         self.assertIn("trap 'rm -rf \"$tmp\"' EXIT".replace('\\"', '"'), workflow)
         merge = re.search(r'^\s*rule pg_annotate_merge:.*?(?=^\s*rule \w+:|\Z)', workflow, re.M | re.S).group(0)
         split = re.search(r'^\s*rule pg_annotate_split:.*?(?=^\s*rule \w+:|\Z)', workflow, re.M | re.S).group(0)
-        self.assertIn('cap_mem_mb(max(2048, int(input.size_mb * 30)) * 2 ** (attempt - 1))', merge)
-        self.assertIn('cap_runtime(max(15, int(input.size_mb * 0.5)) * 2 ** (attempt - 1))', merge)
-        self.assertIn('cap_mem_mb(4096 * 2 ** (attempt - 1))', split)
-        self.assertIn('cap_runtime(max(30, int(input.size_mb * 2)) * 2 ** (attempt - 1))', split)
+        self.assertIn('cap_mem_mb(max(2048, int(input.size_mb * 8)) * 2 ** (attempt - 1))', merge)
+        self.assertIn('cap_runtime(max(15, int(input.size_mb * 0.1)) * 2 ** (attempt - 1))', merge)
+        self.assertIn('cap_mem_mb(max(2048, int(input.size_mb * 4)) * 2 ** (attempt - 1))', split)
+        self.assertIn('cap_runtime(max(15, int(input.size_mb * 0.2)) * 2 ** (attempt - 1))', split)
 
     def test_chunked_hmmscan(self):
         workflow = (ROOT/'rules/profiling_pangenomes.smk').read_text()
@@ -82,7 +89,7 @@ class WorkflowTest(unittest.TestCase):
 
     def test_concat_rules_and_chunk_resources(self):
         workflow = (ROOT/'rules/profiling_pangenomes.smk').read_text()
-        for source, memory, minutes, factor in (('kegg', 4096, 30, 350), ('pfam', 2048, 20, 200)):
+        for source, memory, minutes, factor in (('kegg', 4096, 30, 350), ('pfam', 2048, 30, 250)):
             chunk = re.search(rf'^\s*rule pg_annotate_{source}_chunk:.*?(?=^\s*rule \w+:|\Z)', workflow, re.M | re.S).group(0)
             self.assertIn(f'cap_mem_mb({memory} * 2 ** (attempt - 1))', chunk)
             self.assertIn(f'max({minutes}, int(input.size_mb * {factor} / threads * 1.5))', chunk)

@@ -1,8 +1,10 @@
 """Classify families using completeness-adjusted frequencies.
 
 A family present in at least one genome is core if its Poisson-binomial
-lower-tail probability is at least core_alpha. Other classes use corrected
-frequency. Completeness values are percentages unless all are <= 1, in which
+lower-tail probability at the core threshold is at least core_alpha. Families
+rejected as core are soft core if their lower-tail probability at the soft-core
+threshold is at least core_alpha; remaining families use corrected frequency
+to distinguish shell from cloud. Completeness values are percentages unless all are <= 1, in which
 case they are treated as fractions with a warning. At shell=0.15, cloud
 requires at least seven genomes because a singleton has frequency >= 1/6.
 
@@ -72,11 +74,13 @@ def classify(matrix_file, completeness_file, cluster, out_families, out_summary,
     result["corrected_frequency"] = (result["observed_frequency"] / expected).clip(upper=1) if expected else 0.0
     cdf = poisson_binomial_distribution(core * probabilities)
     result["core_pvalue"] = [cdf[int(k)] for k in counts]
+    softcore_cdf = poisson_binomial_distribution(softcore * probabilities)
+    result["softcore_pvalue"] = [softcore_cdf[int(k)] for k in counts]
     result["class"] = ["unclassified" if low else
                        "core" if p >= core_alpha and count > 0 else
-                       "soft_core" if freq >= softcore else
+                       "soft_core" if soft_p >= core_alpha else
                        "shell" if freq >= shell else "cloud"
-                       for p, freq, count in zip(result["core_pvalue"], result["corrected_frequency"], counts)]
+                       for p, soft_p, freq, count in zip(result["core_pvalue"], result["softcore_pvalue"], result["corrected_frequency"], counts)]
     result["low_confidence"] = low
     result["cluster"] = cluster
     if contamination:
@@ -92,7 +96,7 @@ def classify(matrix_file, completeness_file, cluster, out_families, out_summary,
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     for option in ("matrix", "completeness", "cluster", "out-families", "out-summary"):
         parser.add_argument("--" + option, required=True)
     for option, default, kind in (("core", 0.95, float), ("softcore", 0.90, float), ("shell", 0.15, float),
