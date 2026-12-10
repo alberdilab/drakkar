@@ -28,6 +28,47 @@ def ranked(frame):
     return frame.sort_values(['_primary', '_rank', '_score', '_bitscore', 'annotation_id', 'source', 'annotation'], ascending=[False, True, False, False, True, True, True], na_position='last', kind='stable')
 
 
+def summarize_families(hits, index, sources):
+    summaries = {}
+    allowed_sources = set(sources) & {'kegg', 'pfam', 'cazy'}
+    columns = ['cluster', 'family', 'source', 'annotation_id', 'annotation']
+    for cluster, family, source, ident, annotation in ranked(hits)[columns].itertuples(index=False, name=None):
+        key = (cluster, family)
+        summary = summaries.get(key)
+        if summary is None:
+            summary = dict(n_hits=0, sources=set(), ko='', ko_name='', pfam=[], pfam_names=[], cazy=[], pfam_seen=set(), cazy_seen=set())
+            summaries[key] = summary
+        summary['n_hits'] += 1
+        if source not in allowed_sources:
+            continue
+        summary['sources'].add(source)
+        if ident == '':
+            continue
+        if source == 'kegg':
+            if not summary['ko']:
+                summary['ko'], summary['ko_name'] = ident, annotation
+        elif source == 'pfam':
+            if ident not in summary['pfam_seen']:
+                summary['pfam_seen'].add(ident)
+                summary['pfam'].append(ident)
+                summary['pfam_names'].append(annotation)
+        elif ident not in summary['cazy_seen']:
+            summary['cazy_seen'].add(ident)
+            summary['cazy'].append(ident)
+    rows = []
+    for row in index.sort_values(['cluster', 'family'], kind='stable').to_dict('records'):
+        summary = summaries.get((row['cluster'], row['family']))
+        result = {key: row[key] for key in ['cluster', 'family', 'class', 'n_genomes', 'gene']}
+        result.update(annotated=summary is not None, n_hits=summary['n_hits'] if summary else 0,
+                      ko=summary['ko'] if summary else '', ko_name=summary['ko_name'] if summary else '',
+                      pfam=';'.join(summary['pfam']) if summary else '',
+                      pfam_names=';'.join(summary['pfam_names']) if summary else '',
+                      cazy=';'.join(summary['cazy']) if summary else '',
+                      best_source=next((source for source in ('kegg', 'pfam', 'cazy') if source in summary['sources']), '') if summary else '')
+        rows.append(result)
+    return pd.DataFrame(rows, columns=FAMILY_COLUMNS)
+
+
 def split_annotations(annotations, index, clusters_dir, out_annotations, out_functions, sources=('kegg', 'pfam', 'cazy')):
     if index['gene'].duplicated().any() or index.duplicated(['cluster', 'family']).any():
         raise ValueError('Index must contain one unique gene and family per row')
@@ -51,27 +92,7 @@ def split_annotations(annotations, index, clusters_dir, out_annotations, out_fun
     for cluster in sorted(clusters):
         write_table(hits[hits['cluster'] == cluster], Path(clusters_dir) / cluster / 'annotations.tsv')
     write_table(hits, out_annotations)
-    groups = {key: group for key, group in hits.groupby(['cluster', 'family'], sort=False)}
-    rows = []
-    for row in index.sort_values(['cluster', 'family'], kind='stable').to_dict('records'):
-        group = groups.get((row['cluster'], row['family']), hits.iloc[0:0])
-        ordered = ranked(group)
-        result = {key: row[key] for key in ['cluster', 'family', 'class', 'n_genomes', 'gene']}
-        result.update(annotated=not group.empty, n_hits=len(group), ko='', ko_name='', pfam='', pfam_names='', cazy='', best_source='')
-        result['best_source'] = next((source for source in ('kegg', 'pfam', 'cazy') if source in sources and (group['source'] == source).any()), '')
-        for source in ('kegg', 'pfam', 'cazy'):
-            selected = ordered[(ordered['source'] == source) & ordered['annotation_id'].ne('')].drop_duplicates('annotation_id') if source in sources else ordered.iloc[0:0]
-            if selected.empty:
-                continue
-            if source == 'kegg':
-                result['ko'], result['ko_name'] = selected.iloc[0][['annotation_id', 'annotation']]
-            elif source == 'pfam':
-                result['pfam'] = ';'.join(selected['annotation_id'])
-                result['pfam_names'] = ';'.join(selected['annotation'])
-            else:
-                result['cazy'] = ';'.join(selected['annotation_id'])
-        rows.append(result)
-    write_table(pd.DataFrame(rows, columns=FAMILY_COLUMNS), out_functions)
+    write_table(summarize_families(hits, index, sources), out_functions)
 
 
 def main():

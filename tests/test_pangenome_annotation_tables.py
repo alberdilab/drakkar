@@ -1,9 +1,11 @@
 import contextlib
 import io
 import math
+import random
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -11,6 +13,43 @@ import pandas as pd
 
 from drakkar.workflow.scripts import pg_split_annotations as split
 from drakkar.workflow.scripts import pg_feature_by_class as feature
+
+
+def old_fisher_probabilities(a, b, c, d):
+    total, successes, draws = a + b + c + d, a + c, a + b
+    lo, hi = max(0, draws - (total - successes)), min(draws, successes)
+    weight = lambda x: math.comb(successes, x) * math.comb(total - successes, draws - x)
+    denominator = math.comb(total, draws)
+    observed = weight(a)
+    greater = sum(weight(x) for x in range(a, hi + 1)) / denominator
+    less = sum(weight(x) for x in range(lo, a + 1)) / denominator
+    two_sided = sum(weight(x) for x in range(lo, hi + 1)
+                    if weight(x) * 10000000 <= observed * 10000001) / denominator
+    return greater, less, two_sided
+
+
+def old_family_summary(hits, index, sources):
+    groups = {key: group for key, group in hits.groupby(['cluster', 'family'], sort=False)}
+    rows = []
+    for row in index.sort_values(['cluster', 'family'], kind='stable').to_dict('records'):
+        group = groups.get((row['cluster'], row['family']), hits.iloc[0:0])
+        ordered = split.ranked(group)
+        result = {key: row[key] for key in ['cluster', 'family', 'class', 'n_genomes', 'gene']}
+        result.update(annotated=not group.empty, n_hits=len(group), ko='', ko_name='', pfam='', pfam_names='', cazy='', best_source='')
+        result['best_source'] = next((source for source in ('kegg', 'pfam', 'cazy') if source in sources and (group['source'] == source).any()), '')
+        for source in ('kegg', 'pfam', 'cazy'):
+            selected = ordered[(ordered['source'] == source) & ordered['annotation_id'].ne('')].drop_duplicates('annotation_id') if source in sources else ordered.iloc[0:0]
+            if selected.empty:
+                continue
+            if source == 'kegg':
+                result['ko'], result['ko_name'] = selected.iloc[0][['annotation_id', 'annotation']]
+            elif source == 'pfam':
+                result['pfam'] = ';'.join(selected['annotation_id'])
+                result['pfam_names'] = ';'.join(selected['annotation'])
+            else:
+                result['cazy'] = ';'.join(selected['annotation_id'])
+        rows.append(result)
+    return pd.DataFrame(rows, columns=split.FAMILY_COLUMNS)
 
 
 class AnnotationTablesTest(unittest.TestCase):
@@ -140,6 +179,66 @@ class AnnotationTablesTest(unittest.TestCase):
                         expected_two = sum(w for w in weights if w <= observed * (1 + 1e-7))/math.comb(n, draws)
                         self.assertAlmostEqual(feature.fisher_two_sided(a,b,c,d), expected_two)
         self.assertEqual(feature.benjamini_hochberg([.01, .04, .03, .002]), [.02, .04, .04, .008])
+
+    def test_fisher_random_reference_and_large_table(self):
+        rng = random.Random(24680)
+        for _ in range(400):
+            table = tuple(rng.randrange(76) for _ in range(4))
+            for actual, expected in zip((feature.fisher_tail(*table),
+                                         feature.fisher_tail(*table, alternative='less'),
+                                         feature.fisher_two_sided(*table)),
+                                        old_fisher_probabilities(*table)):
+                self.assertLessEqual(abs(actual - expected), expected * 1e-9, table)
+        table = (3200, 4800, 4100, 3900)
+        start = time.perf_counter()
+        greater = feature.fisher_tail(*table)
+        less = feature.fisher_tail(*table, alternative='less')
+        two_sided = feature.fisher_two_sided(*table)
+        self.assertLess(time.perf_counter() - start, 1.0)
+        self.assertTrue(all(0 <= value <= 1 for value in (greater, less, two_sided)))
+        self.assertGreaterEqual(two_sided, min(greater, less))
+
+    def test_fisher_exact_reference_at_two_thousand(self):
+        # The exact math.comb reference above remains cheap at this size.
+        for delta in (10, 20, 30, 50, 80, 125):
+            table = (500 + delta, 500 - delta, 500 - delta, 500 + delta)
+            expected = old_fisher_probabilities(*table)
+            actual = (feature.fisher_tail(*table),
+                      feature.fisher_tail(*table, alternative='less'),
+                      feature.fisher_two_sided(*table))
+            for observed, reference in zip(actual, expected):
+                self.assertLessEqual(abs(observed - reference) / reference, 1e-8, table)
+
+    def test_random_split_matches_old_summary(self):
+        rng = random.Random(13579)
+        classes = ('core', 'soft_core', 'shell', 'cloud')
+        index = pd.DataFrame([(f'g{i}', f'C{i % 3}', f'f{i:04}', classes[i % 4], '5')
+                              for i in range(360)], columns=['gene', 'cluster', 'family', 'class', 'n_genomes'])
+        rows = []
+        for i in range(len(index)):
+            for _ in range(rng.randrange(6)):
+                source = rng.choice(('kegg', 'pfam', 'cazy', 'other'))
+                ident = '' if rng.randrange(7) == 0 else f'{source}{rng.randrange(12)}'
+                rows.append((f'g{i}', source, ident, f'name{rng.randrange(8)}',
+                             rng.choice(('', '80', '100')), '1e-5',
+                             rng.choice(('', 'True', 'False')), rng.choice(('', '1', '2')),
+                             rng.choice(('', '5', '10'))))
+        annotations = pd.DataFrame(rows, columns=['gene', 'source', 'annotation_id', 'annotation',
+                                                   'bitscore', 'evalue', 'is_primary', 'hit_rank', 'rank_score'])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            split.split_annotations(annotations, index, path/'clusters', path/'hits.tsv', path/'families.tsv')
+            hits = split.read_table(path/'hits.tsv')
+            for sources in (('kegg', 'pfam', 'cazy'), ('pfam',)):
+                actual = split.summarize_families(hits, index, sources)
+                expected = old_family_summary(hits, index, sources)
+                pd.testing.assert_frame_equal(actual, expected)
+                output = path/'families.tsv'
+                if sources == ('pfam',):
+                    output = path/'families_pfam.tsv'
+                    split.split_annotations(annotations, index, path/'clusters_pfam',
+                                            path/'hits_pfam.tsv', output, sources)
+                self.assertEqual(output.read_bytes(), expected.to_csv(sep='\t', index=False).encode())
 
     def test_enrichment_and_empty(self):
         index = pd.DataFrame([['g'+str(i), 'A', 'f'+str(i), 'core' if i < 10 else 'shell', '5'] for i in range(20)], columns=['gene','cluster','family','class','n_genomes'])

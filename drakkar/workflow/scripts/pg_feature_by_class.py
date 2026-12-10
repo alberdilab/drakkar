@@ -8,37 +8,56 @@ Pooling families across species clusters violates independence because related
 species share functions, so pooled q-values are exploratory.
 """
 import argparse
-import math
+from functools import lru_cache
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 CLASSES = ('core', 'soft_core', 'shell', 'cloud', 'unclassified')
 COLUMNS = ['cluster', 'source', 'annotation_id', 'annotation', 'n_families'] + ['n_' + c for c in CLASSES] + ['frac_accessory', 'odds_ratio', 'p_value', 'p_accessory', 'p_core', 'q_value', 'direction']
+_LOG_FACTORIAL = np.array([0.0])
+_LOG_TOLERANCE = np.log1p(1e-7)
+
+
+def _log_factorials(n):
+    global _LOG_FACTORIAL
+    current = len(_LOG_FACTORIAL) - 1
+    if n > current:
+        extension = _LOG_FACTORIAL[-1] + np.cumsum(np.log(np.arange(current + 1, n + 1)))
+        _LOG_FACTORIAL = np.concatenate((_LOG_FACTORIAL, extension))
+    return _LOG_FACTORIAL
+
+
+@lru_cache(maxsize=65536)
+def _fisher_probabilities(a, b, c, d):
+    if min(a, b, c, d) < 0:
+        raise ValueError('Counts must be nonnegative')
+    total, successes, draws = a + b + c + d, a + c, a + b
+    lo, hi = max(0, draws - (total - successes)), min(draws, successes)
+    x = np.arange(lo, hi + 1)
+    lf = _log_factorials(total)
+    log_pmf = (lf[successes] - lf[x] - lf[successes - x]
+               + lf[total - successes] - lf[draws - x]
+               - lf[total - successes - draws + x]
+               - lf[total] + lf[draws] + lf[total - draws])
+    pmf = np.exp(log_pmf)
+    observed = a - lo
+    greater = min(1.0, float(pmf[observed:].sum()))
+    less = min(1.0, float(pmf[:observed + 1].sum()))
+    two_sided = min(1.0, float(pmf[log_pmf <= log_pmf[observed] + _LOG_TOLERANCE].sum()))
+    return greater, less, two_sided
 
 
 def fisher_tail(a, b, c, d, alternative='greater'):
     """Hypergeometric tail for [[a,b],[c,d]], conditional on margins."""
-    if min(a, b, c, d) < 0:
-        raise ValueError('Counts must be nonnegative')
-    total, successes, draws = a + b + c + d, a + c, a + b
-    lo, hi = max(0, draws - (total - successes)), min(draws, successes)
-    values = range(a, hi + 1) if alternative == 'greater' else range(lo, a + 1)
-    denominator = math.comb(total, draws)
-    return min(1.0, sum(math.comb(successes, x) * math.comb(total - successes, draws - x) / denominator for x in values))
+    probabilities = _fisher_probabilities(a, b, c, d)
+    return probabilities[0] if alternative == 'greater' else probabilities[1]
 
 
 def fisher_two_sided(a, b, c, d):
     """Sum probabilities at most the observed table probability."""
-    if min(a, b, c, d) < 0:
-        raise ValueError('Counts must be nonnegative')
-    total, successes, draws = a + b + c + d, a + c, a + b
-    lo, hi = max(0, draws - (total - successes)), min(draws, successes)
-    weight = lambda x: math.comb(successes, x) * math.comb(total - successes, draws - x)
-    observed = weight(a)
-    numerator = sum(weight(x) for x in range(lo, hi + 1)
-                    if weight(x) * 10000000 <= observed * 10000001)
-    return min(1.0, numerator / math.comb(total, draws))
+    return _fisher_probabilities(a, b, c, d)[2]
 
 
 def benjamini_hochberg(values):
