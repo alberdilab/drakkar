@@ -45,17 +45,58 @@ class WorkflowTest(unittest.TestCase):
 
     def test_annotation_resources(self):
         workflow = (ROOT/'rules/profiling_pangenomes.smk').read_text()
-        for source in ('kegg', 'pfam', 'cazy'):
+        for source in ('kegg_chunk', 'pfam_chunk', 'cazy'):
             block = re.search(rf'^\s*rule pg_annotate_{source}:.*?(?=^\s*(?:rule|checkpoint) \w+:|\Z)', workflow, re.M | re.S).group(0)
             self.assertNotIn('input.size_mb * 1024', block)
             self.assertIn('/ threads', block)
         self.assertIn('--batches-table {params.batches_table:q}', workflow)
         self.assertIn("trap 'rm -rf \"$tmp\"' EXIT".replace('\\"', '"'), workflow)
+        merge = re.search(r'^\s*rule pg_annotate_merge:.*?(?=^\s*rule \w+:|\Z)', workflow, re.M | re.S).group(0)
+        split = re.search(r'^\s*rule pg_annotate_split:.*?(?=^\s*rule \w+:|\Z)', workflow, re.M | re.S).group(0)
+        self.assertIn('cap_mem_mb(max(2048, int(input.size_mb * 30)) * 2 ** (attempt - 1))', merge)
+        self.assertIn('cap_runtime(max(15, int(input.size_mb * 0.5)) * 2 ** (attempt - 1))', merge)
+        self.assertIn('cap_mem_mb(4096 * 2 ** (attempt - 1))', split)
+        self.assertIn('cap_runtime(max(30, int(input.size_mb * 2)) * 2 ** (attempt - 1))', split)
+
+    def test_chunked_hmmscan(self):
+        workflow = (ROOT/'rules/profiling_pangenomes.smk').read_text()
+        for source, flags in (('kegg', '-E 10 --domE 10 --noali'),
+                              ('pfam', '--cut_ga --noali')):
+            block = re.search(rf'^\s*rule pg_annotate_{source}_chunk:.*?(?=^\s*rule \w+:|\Z)', workflow, re.M | re.S).group(0)
+            self.assertIn(flags, block)
+            self.assertIn('--cpu {threads}', block)
+            self.assertIn('chunk="[0-9]{3}"', block)
+            self.assertIn('-o /dev/null', block)
+            self.assertIn(f'{source}/pg_reps.tsv', workflow)
+        self.assertNotIn('input.size_mb * 20 / threads', workflow)
+        self.assertIn('PANGENOME_ANNOTATE_CHUNKS', workflow)
+        self.assertIn('if not 1 <= PG_ANNOTATE_CHUNKS <= 1000:', workflow)
+        self.assertIn('chunks_n{PG_ANNOTATE_CHUNKS}/pg_reps.{{chunk}}.faa', workflow)
+        self.assertIn('prefix=f"{PG_ANNOTATING}/chunks_n{PG_ANNOTATE_CHUNKS}/pg_reps."', workflow)
+        for source in ('kegg', 'pfam'):
+            table = f'PG_{source.upper()}_CHUNK_TABLE'
+            self.assertIn(f'{source}/chunks_n{{PG_ANNOTATE_CHUNKS}}/', workflow)
+            self.assertIn(f'output: {table}', workflow)
+            self.assertIn(f'input: expand({table}, chunk=PG_CHUNKS)', workflow)
+            self.assertIn(f'params: tables=expand({table}, chunk=PG_CHUNKS)', workflow)
+
+    def test_concat_rules_and_chunk_resources(self):
+        workflow = (ROOT/'rules/profiling_pangenomes.smk').read_text()
+        for source, memory, minutes, factor in (('kegg', 4096, 30, 350), ('pfam', 2048, 20, 200)):
+            chunk = re.search(rf'^\s*rule pg_annotate_{source}_chunk:.*?(?=^\s*rule \w+:|\Z)', workflow, re.M | re.S).group(0)
+            self.assertIn(f'cap_mem_mb({memory} * 2 ** (attempt - 1))', chunk)
+            self.assertIn(f'max({minutes}, int(input.size_mb * {factor} / threads * 1.5))', chunk)
+            block = re.search(rf'^\s*rule pg_annotate_{source}:.*?(?=^\s*rule \w+:|\Z)', workflow, re.M | re.S).group(0)
+            self.assertIn('pg_concat_tblout.py', block)
+            self.assertIn('${{CONDA_PREFIX}}/bin/python {params.script:q} --out {output:q} {params.tables:q}', block)
+            self.assertIn('workflow/envs/pangenome.yaml', block)
+            self.assertIn('localrule: True', block)
+            self.assertNotRegex(block, r'\bcat\s')
 
     def test_annotation_rules_and_guards(self):
         workflow = (ROOT/'rules/profiling_pangenomes.smk').read_text()
         snake = (ROOT/'Snakefile').read_text()
-        names = ('pg_reps_faa', 'pg_annotate_kegg', 'pg_annotate_pfam',
+        names = ('pg_reps_faa', 'pg_reps_split', 'pg_annotate_kegg_chunk', 'pg_annotate_pfam_chunk', 'pg_annotate_kegg', 'pg_annotate_pfam',
                  'pg_annotate_cazy', 'pg_annotate_merge', 'pg_annotate_split')
         for name in names:
             match = re.search(rf'^\s*rule {name}:.*?(?=^\s*(?:rule|checkpoint) \w+:|\Z)', workflow, re.M | re.S)
