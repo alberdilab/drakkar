@@ -31,7 +31,9 @@ def genome_stem(filename):
 
 
 def make_catalogue(genes_fna, mmseqs_cluster, clusters_dir, batches_table, genome_catalogue,
-                   wdb, clusters_table, cdb, out_fna, out_map, out_members, out_decoys, decoys=True):
+                   wdb, clusters_table, cdb, out_fna, out_map, out_members, out_decoys, decoys='all'):
+    if decoys not in ('all', 'related', 'none'):
+        raise ValueError(f'Invalid decoy mode: {decoys}')
     genes = {row['gene']: (cluster, row['family'])
              for cluster, row in gene_rows(clusters_dir, batches_table)}
     families = {}
@@ -70,17 +72,24 @@ def make_catalogue(genes_fna, mmseqs_cluster, clusters_dir, batches_table, genom
     if {genes[rep] for rep in counts} != set(genes.values()):
         raise ValueError('Not every pangenome family has a catalogue gene')
     decoy_genomes = {}
-    if decoys:
-        decoy_clusters = {row['cluster'] for row in rows(clusters_table, '\t')} - set(batch_clusters(batches_table))
+    related_genomes = set()
+    pangenome_primary = set()
+    if decoys != 'none':
+        pangenome_clusters = set(batch_clusters(batches_table))
+        decoy_clusters = {row['cluster'] for row in rows(clusters_table, '\t')} - pangenome_clusters
         for cluster in decoy_clusters:
             if not valid_name(cluster):
                 raise ValueError(f'Invalid cluster name: {cluster}')
         secondary = {}
+        primary = defaultdict(set)
         for row in rows(cdb, ','):
             name = cluster_name(row['secondary_cluster'])
             if name in secondary and secondary[name] != row['secondary_cluster']:
                 raise ValueError(f'Cluster name collision: {name}')
             secondary[name] = row['secondary_cluster']
+            primary[name].add(row['primary_cluster'])
+        for cluster in pangenome_clusters:
+            pangenome_primary.update(primary[cluster])
         winners = {}
         for row in rows(wdb, ','):
             name = cluster_name(row['cluster'])
@@ -94,7 +103,15 @@ def make_catalogue(genes_fna, mmseqs_cluster, clusters_dir, batches_table, genom
         for cluster in sorted(decoy_clusters):
             if cluster not in winners:
                 raise ValueError(f'No winner for cluster {cluster}')
-        decoy_genomes = {genome: cluster for cluster, genome in winners.items()}
+        for cluster, genome in winners.items():
+            if len(primary[cluster]) != 1:
+                raise ValueError(f'Expected one primary cluster for {cluster}')
+            primary_cluster = next(iter(primary[cluster]))
+            decoy_genomes[genome] = (cluster, primary_cluster)
+            if primary_cluster in pangenome_primary:
+                related_genomes.add(genome)
+        if decoys == 'related' and any(not primary[cluster] for cluster in pangenome_clusters):
+            raise ValueError('Missing primary cluster for pangenome cluster')
     lengths = {}
     with open(out_fna, 'w') as fasta:
         for gene, sequence in fasta_records(genes_fna):
@@ -107,17 +124,30 @@ def make_catalogue(genes_fna, mmseqs_cluster, clusters_dir, batches_table, genom
             raise ValueError('Missing representative in genes FASTA')
         with open(out_decoys, 'w', newline='') as output:
             writer = csv.writer(output, delimiter='\t', lineterminator='\n')
-            writer.writerow(['decoy_contig', 'genome', 'cluster', 'length'])
+            writer.writerow(['decoy_contig', 'genome', 'cluster', 'length', 'primary_cluster'])
             found = set()
-            for contig, sequence in fasta_records(genome_catalogue) if decoys else ():
+            all_found = set()
+            all_bp = related_bp = 0
+            for contig, sequence in fasta_records(genome_catalogue) if decoys != 'none' else ():
                 genome = contig.split('^', 1)[0]
                 if genome in decoy_genomes:
-                    found.add(genome)
-                    name = 'decoy^' + contig
-                    write_record(fasta, name, sequence)
-                    writer.writerow([name, genome, decoy_genomes[genome], len(sequence)])
-            if decoys and found != set(decoy_genomes):
-                raise ValueError(f'Missing decoy genomes in catalogue: {sorted(set(decoy_genomes) - found)}')
+                    all_found.add(genome)
+                    all_bp += len(sequence)
+                    if genome in related_genomes:
+                        related_bp += len(sequence)
+                    if decoys == 'all' or genome in related_genomes:
+                        found.add(genome)
+                        name = 'decoy^' + contig
+                        write_record(fasta, name, sequence)
+                        cluster, primary_cluster = decoy_genomes[genome]
+                        writer.writerow([name, genome, cluster, len(sequence), primary_cluster])
+            expected = set(decoy_genomes) if decoys == 'all' else related_genomes
+            if found != expected:
+                raise ValueError(f'Missing decoy genomes in catalogue: {sorted(expected - found)}')
+            if decoys != 'none':
+                print(f'Pangenome primary clusters: {len(pangenome_primary)}; related decoys: '
+                      f'{len(related_genomes)} genomes, {related_bp} bp; all decoys: '
+                      f'{len(all_found)} genomes, {all_bp} bp', file=sys.stderr)
     with open(out_map, 'w', newline='') as output:
         writer = csv.writer(output, delimiter='\t', lineterminator='\n')
         writer.writerow(['gene', 'cluster', 'family', 'class', 'length', 'n_members', 'corrected_frequency', 'n_genomes'])
@@ -143,9 +173,9 @@ def main():
              'wdb', 'clusters-table', 'cdb', 'out-fna', 'out-map', 'out-members', 'out-decoys')
     for name in names:
         parser.add_argument('--' + name, required=True)
-    parser.add_argument('--no-decoys', action='store_true')
+    parser.add_argument('--decoys', choices=('all', 'related', 'none'), default='all')
     args = parser.parse_args()
-    make_catalogue(*(getattr(args, name.replace('-', '_')) for name in names), decoys=not args.no_decoys)
+    make_catalogue(*(getattr(args, name.replace('-', '_')) for name in names), decoys=args.decoys)
 
 
 if __name__ == '__main__':

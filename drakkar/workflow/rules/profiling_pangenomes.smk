@@ -202,10 +202,10 @@ rule pg_aggregate:
 
 PG_PROFILE = str(config.get("PANGENOME_PROFILE", False)).strip().lower() in ("true", "1", "yes", "on")
 if PG_PROFILE:
-    PG_DECOYS_VALUE = str(config.get("PANGENOME_DECOYS", True)).strip().lower()
-    if PG_DECOYS_VALUE not in ("true", "false"):
-        raise ValueError("PANGENOME_DECOYS must be True or False")
-    PG_DECOYS = PG_DECOYS_VALUE == "true"
+    PG_DECOYS_MODE = str(config.get("PANGENOME_DECOYS", "related")).strip().lower()
+    PG_DECOYS_MODE = {"true": "all", "false": "none"}.get(PG_DECOYS_MODE, PG_DECOYS_MODE)
+    if PG_DECOYS_MODE not in ("all", "related", "none"):
+        raise ValueError("PANGENOME_DECOYS must be all, related or none (or True or False)")
     PG_CATALOGUE_DIR = f"{OUTPUT_DIR}/profiling_pangenomes/catalogue"
     PG_PROFILE_DIR = f"{OUTPUT_DIR}/profiling_pangenomes/profile"
     PG_GENOME_CATALOGUE = f"{OUTPUT_DIR}/profiling_genomes/catalogue/genome_catalogue.fna"
@@ -281,10 +281,10 @@ if PG_PROFILE:
         input:
             genes=f"{PG_CATALOGUE_DIR}/genes_all.fna",
             nr=f"{PG_CATALOGUE_DIR}/nr_cluster.tsv",
-            genome=PG_GENOME_CATALOGUE if PG_DECOYS else [],
-            wdb=PG_WDB if PG_DECOYS else [],
-            clusters=PG_CLUSTERS_TSV if PG_DECOYS else [],
-            cdb=PG_CDB if PG_DECOYS else [],
+            genome=PG_GENOME_CATALOGUE if PG_DECOYS_MODE != "none" else [],
+            wdb=PG_WDB if PG_DECOYS_MODE != "none" else [],
+            clusters=PG_CLUSTERS_TSV if PG_DECOYS_MODE != "none" else [],
+            cdb=PG_CDB if PG_DECOYS_MODE != "none" else [],
             batches=pg_batches
         output:
             fna=f"{PG_CATALOGUE_DIR}/catalogue.fna",
@@ -302,7 +302,7 @@ if PG_PROFILE:
             wdb=PG_WDB,
             clusters_table=PG_CLUSTERS_TSV,
             cdb=PG_CDB,
-            decoys_option="" if PG_DECOYS else "--no-decoys"
+            decoys=PG_DECOYS_MODE
         threads: 1
         resources:
             mem_mb=lambda wildcards, input, attempt: cap_mem_mb(max(2048, int(input.size_mb * 0.2)) * 2 ** (attempt - 1)),
@@ -311,7 +311,7 @@ if PG_PROFILE:
         shell:
             """
             mkdir -p $(dirname {output.fna:q}) $(dirname {log:q})
-            ${{CONDA_PREFIX}}/bin/python {params.script:q} --genes-fna {params.genes:q} --mmseqs-cluster {params.nr:q} --clusters-dir {params.clusters:q} --batches-table {params.batches_table:q} --genome-catalogue {params.genome:q} --wdb {params.wdb:q} --clusters-table {params.clusters_table:q} --cdb {params.cdb:q} {params.decoys_option} --out-fna {output.fna:q}.tmp --out-map {output.gene_map:q}.tmp --out-members {output.members:q}.tmp.xz --out-decoys {output.decoys:q}.tmp > {log:q} 2>&1
+            ${{CONDA_PREFIX}}/bin/python {params.script:q} --genes-fna {params.genes:q} --mmseqs-cluster {params.nr:q} --clusters-dir {params.clusters:q} --batches-table {params.batches_table:q} --genome-catalogue {params.genome:q} --wdb {params.wdb:q} --clusters-table {params.clusters_table:q} --cdb {params.cdb:q} --decoys {params.decoys:q} --out-fna {output.fna:q}.tmp --out-map {output.gene_map:q}.tmp --out-members {output.members:q}.tmp.xz --out-decoys {output.decoys:q}.tmp > {log:q} 2>&1
             mv {output.fna:q}.tmp {output.fna:q}
             mv {output.gene_map:q}.tmp {output.gene_map:q}
             mv {output.members:q}.tmp.xz {output.members:q}

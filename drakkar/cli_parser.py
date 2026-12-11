@@ -115,7 +115,7 @@ PANGENOME_PROFILE_DEFAULTS = {
     "profile": False, "nr_identity": 0.99, "min_read_identity": 0.95,
     "min_copy_number": 0.35, "min_core_depth": 3.0,
     "min_core_breadth": 0.5, "min_breadth": 0.25,
-    "core_min_frequency": 0.95, "min_short_breadth": 0.75, "decoys": True,
+    "core_min_frequency": 0.95, "min_short_breadth": 0.75, "decoys": "related",
 }
 
 
@@ -127,10 +127,13 @@ def add_pangenome_arguments(parser):
         kwargs = {"default": default, "help": f"Pangenome {name.replace('_', ' ')}. Default: {default}"}
         if name == "profile":
             kwargs["help"] = "Map reads to the pangenome gene catalogue and generate per-sample presence and copy-number tables. Default: False"
+        if name == "decoys":
+            kwargs["help"] = "Decoy genomes: all includes every non-pangenome cluster, related includes only close relatives, and none omits decoys. Related protects accuracy with a smaller, faster index; none is fastest but can overestimate low-abundance species. Default: related"
+            kwargs["choices"] = ("all", "related", "none")
         if isinstance(default, bool):
             kwargs["action"] = argparse.BooleanOptionalAction
         else:
-            kwargs["type"] = nonnegative_float if name in PANGENOME_PROFILE_DEFAULTS else type(default)
+            kwargs["type"] = str if name == "decoys" else nonnegative_float if name in PANGENOME_PROFILE_DEFAULTS else type(default)
             if name == "cov_mode":
                 kwargs["choices"] = (0, 1, 2)
         parser.add_argument(option, **kwargs)

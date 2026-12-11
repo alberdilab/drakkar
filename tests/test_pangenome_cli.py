@@ -38,7 +38,7 @@ class PangenomeCliTests(unittest.TestCase):
             with self.subTest(options=options), patch.object(sys, "argv", ["drakkar", "profiling", *options]), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 main()
 
-    def test_profile_defaults_overrides_and_boolean_pair(self):
+    def test_profile_defaults_overrides_and_decoy_choices(self):
         for command in ("profiling", "complete"):
             with self.subTest(command=command):
                 args = build_parser().parse_args([command])
@@ -48,10 +48,16 @@ class PangenomeCliTests(unittest.TestCase):
                            "--pangenome-min-read-identity", "0.8", "--pangenome-min-copy-number", "1",
                            "--pangenome-min-core-depth", "0", "--pangenome-min-core-breadth", "1",
                            "--pangenome-min-breadth", "0", "--pangenome-core-min-frequency", ".8",
-                           "--pangenome-min-short-breadth", "1", "--no-pangenome-decoys"]
+                           "--pangenome-min-short-breadth", "1", "--pangenome-decoys", "none"]
                 args = build_parser().parse_args([command, *options])
                 self.assertEqual([getattr(args, "pangenome_" + name) for name in PANGENOME_PROFILE_DEFAULTS],
-                                 [True, 0.97, 0.8, 1, 0, 1, 0, .8, 1, False])
+                                 [True, 0.97, 0.8, 1, 0, 1, 0, .8, 1, "none"])
+                for mode in ("all", "related", "none"):
+                    self.assertEqual(build_parser().parse_args([command, "--pangenome-decoys", mode]).pangenome_decoys, mode)
+                with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                    build_parser().parse_args([command, "--pangenome-decoys", "unknown"])
+                with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                    build_parser().parse_args([command, "--no-pangenome-decoys"])
                 self.assertFalse(build_parser().parse_args([command, "--pangenome-profile", "--no-pangenome-profile"]).pangenome_profile)
 
     def test_profile_invalid_values(self):
@@ -71,9 +77,12 @@ class PangenomeCliTests(unittest.TestCase):
         for command in ("profiling", "complete"):
             for kind, options, expected_warning in (
                 ("pangenomes", ["--pangenome-min-breadth", "0.4"], "ignored unless --pangenome-profile is set"),
+                ("pangenomes", ["--pangenome-decoys", "all"], "ignored unless --pangenome-profile is set"),
                 ("genomes", ["--pangenome-profile"], "ignored unless pangenomes is included in --type"),
                 ("pangenomes", [], None),
                 ("pangenomes", ["--pangenome-profile", "--pangenome-min-breadth", "0.4"], None),
+                ("pangenomes", ["--pangenome-profile", "--pangenome-decoys", "all"], None),
+                ("pangenomes", ["--pangenome-profile", "--pangenome-decoys", "none"], None),
             ):
                 captured = {}
                 def stop():
@@ -88,7 +97,7 @@ class PangenomeCliTests(unittest.TestCase):
                     cmd = run.call_args.args[0][2]
                     enabled = kind == "pangenomes" and "--pangenome-profile" in options
                     for name, default in PANGENOME_PROFILE_DEFAULTS.items():
-                        value = 0.4 if name == "min_breadth" else (True if name == "profile" else default)
+                        value = captured.get("PANGENOME_" + name.upper(), default)
                         self.assertEqual(f"PANGENOME_{name.upper()}={value}" in cmd, enabled)
                     if not enabled:
                         old_options = {"PANGENOME_" + name.upper(): value for name, value in PANGENOME_DEFAULTS.items()}

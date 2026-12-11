@@ -145,7 +145,7 @@ class WorkflowTest(unittest.TestCase):
     def test_profile_options_and_resources(self):
         workflow = (ROOT/'rules/profiling_pangenomes.smk').read_text()
         for name, snippets in (
-                ('pg_catalogue', ('if PG_DECOYS else []', '--no-decoys',
+                ('pg_catalogue', ('if PG_DECOYS_MODE != "none" else []', '--decoys {params.decoys:q}',
                                   'cap_mem_mb(max(2048, int(input.size_mb * 0.2)) * 2 ** (attempt - 1))',
                                   'cap_runtime(max(20, int(input.size_mb * 0.01)) * 2 ** (attempt - 1))')),
                 ('pg_index', ('cap_mem_mb(max(8192, int(input.size_mb * 4)) * 2 ** (attempt - 1))',
@@ -157,7 +157,19 @@ class WorkflowTest(unittest.TestCase):
             block = re.search(rf'^    rule {name}:.*?(?=^    rule |^# PANGENOME_ANNOTATE|\Z)', workflow, re.M | re.S).group(0)
             for snippet in snippets:
                 self.assertIn(snippet, block)
-        self.assertIn('PG_DECOYS_VALUE not in ("true", "false")', workflow)
+        self.assertIn('PG_DECOYS_MODE not in ("all", "related", "none")', workflow)
+
+    def test_profile_decoy_modes_and_none_inputs(self):
+        workflow = (ROOT/'rules/profiling_pangenomes.smk').read_text()
+        self.assertIn('config.get("PANGENOME_DECOYS", "related")', workflow)
+        self.assertIn('{"true": "all", "false": "none"}', workflow)
+        self.assertIn('PANGENOME_DECOYS must be all, related or none', workflow)
+        block = re.search(r'^    rule pg_catalogue:.*?(?=^    rule |^# PANGENOME_ANNOTATE|\Z)', workflow, re.M | re.S).group(0)
+        for name, path in (('genome', 'PG_GENOME_CATALOGUE'), ('wdb', 'PG_WDB'),
+                           ('clusters', 'PG_CLUSTERS_TSV'), ('cdb', 'PG_CDB')):
+            self.assertIn(f'{name}={path} if PG_DECOYS_MODE != "none" else []', block)
+        self.assertIn('decoys=PG_DECOYS_MODE', block)
+        self.assertNotIn('merge_catalogue', block)
 
     def test_profile_checkpoint_inputs_use_fixed_paths_in_shells(self):
         workflow = (ROOT/'rules/profiling_pangenomes.smk').read_text()
