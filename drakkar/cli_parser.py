@@ -115,6 +115,7 @@ PANGENOME_PROFILE_DEFAULTS = {
     "profile": False, "nr_identity": 0.99, "min_read_identity": 0.95,
     "min_copy_number": 0.35, "min_core_depth": 3.0,
     "min_core_breadth": 0.5, "min_breadth": 0.25,
+    "core_min_frequency": 0.95, "min_short_breadth": 0.75, "decoys": True,
 }
 
 

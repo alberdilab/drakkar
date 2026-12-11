@@ -160,7 +160,7 @@ rule pg_families_batch:
     threads: 8
     resources:
         mem_mb=lambda wildcards, input, attempt: cap_mem_mb(max(4096, int(1024 + input.size_mb * 12)) * 2 ** (attempt - 1)),
-        runtime=lambda wildcards, input, attempt: cap_runtime(max(30, int(input.size_mb * 0.25)) * 2 ** (attempt - 1))
+        runtime=lambda wildcards, input, attempt: cap_runtime(max(90, int(input.size_mb * 0.25)) * 2 ** (attempt - 1))
     conda: f"{PACKAGE_DIR}/workflow/envs/pangenome.yaml"
     shell:
         """
@@ -202,6 +202,10 @@ rule pg_aggregate:
 
 PG_PROFILE = str(config.get("PANGENOME_PROFILE", False)).strip().lower() in ("true", "1", "yes", "on")
 if PG_PROFILE:
+    PG_DECOYS_VALUE = str(config.get("PANGENOME_DECOYS", True)).strip().lower()
+    if PG_DECOYS_VALUE not in ("true", "false"):
+        raise ValueError("PANGENOME_DECOYS must be True or False")
+    PG_DECOYS = PG_DECOYS_VALUE == "true"
     PG_CATALOGUE_DIR = f"{OUTPUT_DIR}/profiling_pangenomes/catalogue"
     PG_PROFILE_DIR = f"{OUTPUT_DIR}/profiling_pangenomes/profile"
     PG_GENOME_CATALOGUE = f"{OUTPUT_DIR}/profiling_genomes/catalogue/genome_catalogue.fna"
@@ -213,6 +217,8 @@ if PG_PROFILE:
     PG_MIN_CORE_DEPTH = float(config.get("PANGENOME_MIN_CORE_DEPTH", 3.0))
     PG_MIN_CORE_BREADTH = float(config.get("PANGENOME_MIN_CORE_BREADTH", 0.5))
     PG_MIN_BREADTH = float(config.get("PANGENOME_MIN_BREADTH", 0.25))
+    PG_CORE_MIN_FREQUENCY = float(config.get("PANGENOME_CORE_MIN_FREQUENCY", 0.95))
+    PG_MIN_SHORT_BREADTH = float(config.get("PANGENOME_MIN_SHORT_BREADTH", 0.75))
     PG_MIN_SAMPLES = int(config.get("PANGENOME_PROFILE_MIN_SAMPLES", 1))
     for name, value, valid in (
         ("PANGENOME_NR_IDENTITY", PG_NR_IDENTITY, 0.9 < PG_NR_IDENTITY <= 1),
@@ -221,6 +227,8 @@ if PG_PROFILE:
         ("PANGENOME_MIN_CORE_DEPTH", PG_MIN_CORE_DEPTH, PG_MIN_CORE_DEPTH >= 0),
         ("PANGENOME_MIN_CORE_BREADTH", PG_MIN_CORE_BREADTH, 0 <= PG_MIN_CORE_BREADTH <= 1),
         ("PANGENOME_MIN_BREADTH", PG_MIN_BREADTH, 0 <= PG_MIN_BREADTH <= 1),
+        ("PANGENOME_CORE_MIN_FREQUENCY", PG_CORE_MIN_FREQUENCY, 0 < PG_CORE_MIN_FREQUENCY <= 1),
+        ("PANGENOME_MIN_SHORT_BREADTH", PG_MIN_SHORT_BREADTH, 0 <= PG_MIN_SHORT_BREADTH <= 1),
     ):
         if not math.isfinite(value) or not valid:
             raise ValueError(f"Invalid profile threshold {name}: {value}")
@@ -273,10 +281,10 @@ if PG_PROFILE:
         input:
             genes=f"{PG_CATALOGUE_DIR}/genes_all.fna",
             nr=f"{PG_CATALOGUE_DIR}/nr_cluster.tsv",
-            genome=PG_GENOME_CATALOGUE,
-            wdb=PG_WDB,
-            clusters=PG_CLUSTERS_TSV,
-            cdb=PG_CDB,
+            genome=PG_GENOME_CATALOGUE if PG_DECOYS else [],
+            wdb=PG_WDB if PG_DECOYS else [],
+            clusters=PG_CLUSTERS_TSV if PG_DECOYS else [],
+            cdb=PG_CDB if PG_DECOYS else [],
             batches=pg_batches
         output:
             fna=f"{PG_CATALOGUE_DIR}/catalogue.fna",
@@ -293,16 +301,17 @@ if PG_PROFILE:
             genome=PG_GENOME_CATALOGUE,
             wdb=PG_WDB,
             clusters_table=PG_CLUSTERS_TSV,
-            cdb=PG_CDB
+            cdb=PG_CDB,
+            decoys_option="" if PG_DECOYS else "--no-decoys"
         threads: 1
         resources:
-            mem_mb=lambda wildcards, input, attempt: cap_mem_mb(max(4096, int(input.size_mb * 5)) * 2 ** (attempt - 1)),
-            runtime=lambda wildcards, input, attempt: cap_runtime(max(30, int(input.size_mb * 0.3)) * 2 ** (attempt - 1))
+            mem_mb=lambda wildcards, input, attempt: cap_mem_mb(max(2048, int(input.size_mb * 0.2)) * 2 ** (attempt - 1)),
+            runtime=lambda wildcards, input, attempt: cap_runtime(max(20, int(input.size_mb * 0.01)) * 2 ** (attempt - 1))
         conda: f"{PACKAGE_DIR}/workflow/envs/pangenome.yaml"
         shell:
             """
             mkdir -p $(dirname {output.fna:q}) $(dirname {log:q})
-            ${{CONDA_PREFIX}}/bin/python {params.script:q} --genes-fna {params.genes:q} --mmseqs-cluster {params.nr:q} --clusters-dir {params.clusters:q} --batches-table {params.batches_table:q} --genome-catalogue {params.genome:q} --wdb {params.wdb:q} --clusters-table {params.clusters_table:q} --cdb {params.cdb:q} --out-fna {output.fna:q}.tmp --out-map {output.gene_map:q}.tmp --out-members {output.members:q}.tmp.xz --out-decoys {output.decoys:q}.tmp > {log:q} 2>&1
+            ${{CONDA_PREFIX}}/bin/python {params.script:q} --genes-fna {params.genes:q} --mmseqs-cluster {params.nr:q} --clusters-dir {params.clusters:q} --batches-table {params.batches_table:q} --genome-catalogue {params.genome:q} --wdb {params.wdb:q} --clusters-table {params.clusters_table:q} --cdb {params.cdb:q} {params.decoys_option} --out-fna {output.fna:q}.tmp --out-map {output.gene_map:q}.tmp --out-members {output.members:q}.tmp.xz --out-decoys {output.decoys:q}.tmp > {log:q} 2>&1
             mv {output.fna:q}.tmp {output.fna:q}
             mv {output.gene_map:q}.tmp {output.gene_map:q}
             mv {output.members:q}.tmp.xz {output.members:q}
@@ -316,13 +325,13 @@ if PG_PROFILE:
         params: module=str(config["BOWTIE2_MODULE"]), basename=f"{PG_CATALOGUE_DIR}/catalogue"
         threads: 8
         resources:
-            mem_mb=lambda wildcards, input, attempt: cap_mem_mb(max(8192, int(input.size_mb * 5)) * 2 ** (attempt - 1)),
-            runtime=lambda wildcards, input, attempt: cap_runtime(max(10, int(input.size_mb / 1024 * 2.5)) * 2 ** (attempt - 1))
+            mem_mb=lambda wildcards, input, attempt: cap_mem_mb(max(8192, int(input.size_mb * 4)) * 2 ** (attempt - 1)),
+            runtime=lambda wildcards, input, attempt: cap_runtime(max(30, int(input.size_mb * 0.03)) * 2 ** (attempt - 1))
         shell:
             r"""
             mkdir -p $(dirname {output.index:q}) $(dirname {log:q})
             tmp=$(mktemp -d "$(dirname {output.index:q})/index.XXXXXX")
-            trap 'rm -rf "$tmp"' EXIT
+            trap 'rm -rf "$tmp"' EXIT TERM
             module purge
             module load {params.module}
             bowtie2-build --large-index --threads {threads} {input:q} "$tmp/catalogue" > {log:q} 2>&1
@@ -352,7 +361,7 @@ if PG_PROFILE:
             max_divergence=f"{1 - PG_MIN_READ_IDENTITY:.8g}"
         threads: 16
         resources:
-            mem_mb=lambda wildcards, input, attempt: cap_mem_mb(max(8192, int(input.size_mb * 10)) * 2 ** (attempt - 1)),
+            mem_mb=lambda wildcards, input, attempt: cap_mem_mb(16384 * 2 ** (attempt - 1)),
             runtime=lambda wildcards, input, attempt: cap_runtime(max(15, int(input.size_mb / 20)) * 2 ** (attempt - 1))
         shell:
             """
@@ -409,7 +418,9 @@ if PG_PROFILE:
             min_copy=PG_MIN_COPY_NUMBER,
             min_core_depth=PG_MIN_CORE_DEPTH,
             min_core_breadth=PG_MIN_CORE_BREADTH,
-            min_breadth=PG_MIN_BREADTH
+            min_breadth=PG_MIN_BREADTH,
+            core_min_frequency=PG_CORE_MIN_FREQUENCY,
+            min_short_breadth=PG_MIN_SHORT_BREADTH
         threads: 1
         resources:
             mem_mb=lambda wildcards, input, attempt: cap_mem_mb(max(2048, int(input.size_mb * 5)) * 2 ** (attempt - 1)),
@@ -418,7 +429,7 @@ if PG_PROFILE:
         shell:
             """
             mkdir -p $(dirname {output.families:q}) $(dirname {log:q})
-            ${{CONDA_PREFIX}}/bin/python {params.script:q} --coverage {params.coverage:q} --gene-map {params.gene_map:q} --sample {wildcards.sample:q} --min-copy-number {params.min_copy} --min-core-depth {params.min_core_depth} --min-core-breadth {params.min_core_breadth} --min-breadth {params.min_breadth} --out-families {output.families:q}.tmp.xz --out-species {output.species:q}.tmp > {log:q} 2>&1
+            ${{CONDA_PREFIX}}/bin/python {params.script:q} --coverage {params.coverage:q} --gene-map {params.gene_map:q} --sample {wildcards.sample:q} --min-copy-number {params.min_copy} --min-core-depth {params.min_core_depth} --min-core-breadth {params.min_core_breadth} --min-breadth {params.min_breadth} --core-min-frequency {params.core_min_frequency} --min-short-breadth {params.min_short_breadth} --out-families {output.families:q}.tmp.xz --out-species {output.species:q}.tmp > {log:q} 2>&1
             mv {output.families:q}.tmp.xz {output.families:q}
             mv {output.species:q}.tmp {output.species:q}
             """

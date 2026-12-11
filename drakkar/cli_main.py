@@ -110,6 +110,10 @@ def main():
             parser.error("pangenome min-core-depth must be finite and at least 0")
         if not (0 <= profile["min_core_breadth"] <= 1 and 0 <= profile["min_breadth"] <= 1):
             parser.error("pangenome breadths must be in [0, 1]")
+        if not 0 < profile["core_min_frequency"] <= 1:
+            parser.error("pangenome core-min-frequency must be in (0, 1]")
+        if not 0 <= profile["min_short_breadth"] <= 1:
+            parser.error("pangenome min-short-breadth must be in [0, 1]")
         if not profile["profile"] and any(profile[name] != default for name, default in PANGENOME_PROFILE_DEFAULTS.items() if name != "profile"):
             print("WARNING: pangenome profile options are ignored unless --pangenome-profile is set")
         if getattr(args, "skip_derep", False) and "pangenomes" in args.type.split(","):

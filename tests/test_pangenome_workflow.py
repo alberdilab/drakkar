@@ -50,7 +50,7 @@ class WorkflowTest(unittest.TestCase):
             self.assertNotIn('input.size_mb * 1024', block)
             self.assertIn('/ threads', block)
         for name, expected in (
-                ('pg_families_batch', ('max(4096, int(1024 + input.size_mb * 12))', 'max(30, int(input.size_mb * 0.25))')),
+                ('pg_families_batch', ('max(4096, int(1024 + input.size_mb * 12))', 'max(90, int(input.size_mb * 0.25))')),
                 ('pg_reps_faa', ('cap_mem_mb(1024 * 2 ** (attempt - 1))', 'cap_runtime(30 * 2 ** (attempt - 1))')),
                 ('pg_annotate_cazy', ('threads: 4', 'cap_mem_mb(2048 * 2 ** (attempt - 1))', 'cap_runtime(30 * 2 ** (attempt - 1))'))):
             block = re.search(rf'^\s*rule {name}:.*?(?=^\s*(?:rule|checkpoint) \w+:|\Z)', workflow, re.M | re.S).group(0)
@@ -136,10 +136,28 @@ class WorkflowTest(unittest.TestCase):
                         for path in (ROOT/'rules').glob('*.smk'))
             self.assertEqual(found, 1, name)
         for key in ('NR_IDENTITY', 'MIN_READ_IDENTITY', 'MIN_COPY_NUMBER',
-                    'MIN_CORE_DEPTH', 'MIN_CORE_BREADTH', 'MIN_BREADTH'):
+                    'MIN_CORE_DEPTH', 'MIN_CORE_BREADTH', 'MIN_BREADTH',
+                    'CORE_MIN_FREQUENCY', 'MIN_SHORT_BREADTH', 'DECOYS'):
             self.assertNotIn(f'config.get("PANGENOME_{key}"', workflow[:guard])
             self.assertIn(f'config.get("PANGENOME_{key}"', profile)
         self.assertNotRegex(profile, r'=\{[A-Z_]+\}')
+
+    def test_profile_options_and_resources(self):
+        workflow = (ROOT/'rules/profiling_pangenomes.smk').read_text()
+        for name, snippets in (
+                ('pg_catalogue', ('if PG_DECOYS else []', '--no-decoys',
+                                  'cap_mem_mb(max(2048, int(input.size_mb * 0.2)) * 2 ** (attempt - 1))',
+                                  'cap_runtime(max(20, int(input.size_mb * 0.01)) * 2 ** (attempt - 1))')),
+                ('pg_index', ('cap_mem_mb(max(8192, int(input.size_mb * 4)) * 2 ** (attempt - 1))',
+                              'cap_runtime(max(30, int(input.size_mb * 0.03)) * 2 ** (attempt - 1))',
+                              'trap \'rm -rf "$tmp"\' EXIT TERM')),
+                ('pg_map', ('cap_mem_mb(16384 * 2 ** (attempt - 1))',)),
+                ('pg_profile_sample', ('--core-min-frequency {params.core_min_frequency}',
+                                       '--min-short-breadth {params.min_short_breadth}'))):
+            block = re.search(rf'^    rule {name}:.*?(?=^    rule |^# PANGENOME_ANNOTATE|\Z)', workflow, re.M | re.S).group(0)
+            for snippet in snippets:
+                self.assertIn(snippet, block)
+        self.assertIn('PG_DECOYS_VALUE not in ("true", "false")', workflow)
 
     def test_profile_checkpoint_inputs_use_fixed_paths_in_shells(self):
         workflow = (ROOT/'rules/profiling_pangenomes.smk').read_text()

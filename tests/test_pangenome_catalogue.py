@@ -19,8 +19,8 @@ class CatalogueTests(unittest.TestCase):
         self.put('clusters.tsv', 'cluster\tn_genomes\tgenomes\nC1_0\t1\ta\nC2\t1\tb\nC12_3_4\t1\tc\n')
         self.put('clusters/C1_0/genes.tsv', 'gene\tgenome\tfamily\na^x_1\ta\tF1\na^x_2\ta\tF1\n')
         self.put('clusters/C2/genes.tsv', 'gene\tgenome\tfamily\nb^x_1\tb\tF2\n')
-        self.put('clusters/C1_0/families.tsv', 'family\tclass\nF1\tcore\n')
-        self.put('clusters/C2/families.tsv', 'family\tclass\nF2\tsoft\n')
+        self.put('clusters/C1_0/families.tsv', 'family\tclass\tcorrected_frequency\tn_genomes\nF1\tcore\t1.0\t5\n')
+        self.put('clusters/C2/families.tsv', 'family\tclass\tcorrected_frequency\tn_genomes\nF2\tsoft\t0.8\t4\n')
         self.put('prodigal/a.fna', '>a^x_1 # annotation\nACGT\n>a^x_2 # annotation\nACGA\n')
         self.put('prodigal/b.fna', '>b^x_1\nTTTT\n')
         self.put('mm.tsv', 'a^x_1\ta^x_1\na^x_1\ta^x_2\nb^x_1\tb^x_1\n')
@@ -36,8 +36,12 @@ class CatalogueTests(unittest.TestCase):
     def collect(self):
         collect.collect_genes(self.root / 'clusters', self.root / 'batches.tsv', self.root / 'prodigal', self.root / 'genes.fna')
 
-    def make(self):
-        catalogue.make_catalogue(*(self.root / p for p in ('genes.fna', 'mm.tsv', 'clusters', 'batches.tsv', 'genomes.fna', 'wdb.csv', 'clusters.tsv', 'cdb.csv', 'out.fna', 'map.tsv', 'members.tsv.xz', 'decoys.tsv')))
+    def make(self, decoys=True):
+        paths = [self.root / p for p in ('genes.fna', 'mm.tsv', 'clusters', 'batches.tsv', 'genomes.fna', 'wdb.csv', 'clusters.tsv', 'cdb.csv', 'out.fna', 'map.tsv', 'members.tsv.xz', 'decoys.tsv')]
+        if not decoys:
+            for index in (4, 5, 6, 7):
+                paths[index] = self.root / 'absent'
+        catalogue.make_catalogue(*paths, decoys=decoys)
 
     def test_genome_stem_and_reserved_name(self):
         self.assertEqual([catalogue.genome_stem(x) for x in ('X.FA', 'X.fa', 'X.fna', 'X.fasta', 'X.fa.fna')], ['X.FA', 'X', 'X', 'X', 'X.fa'])
@@ -49,7 +53,7 @@ class CatalogueTests(unittest.TestCase):
         self.collect()
         self.make()
         self.assertEqual((self.root / 'out.fna').read_text(), '>a^x_1\nACGT\n>b^x_1\nTTTT\n>decoy^c^0\nCCCC\n')
-        self.assertEqual((self.root / 'map.tsv').read_text(), 'gene\tcluster\tfamily\tclass\tlength\tn_members\na^x_1\tC1_0\tF1\tcore\t4\t2\nb^x_1\tC2\tF2\tsoft\t4\t1\n')
+        self.assertEqual((self.root / 'map.tsv').read_text(), 'gene\tcluster\tfamily\tclass\tlength\tn_members\tcorrected_frequency\tn_genomes\na^x_1\tC1_0\tF1\tcore\t4\t2\t1.0\t5\nb^x_1\tC2\tF2\tsoft\t4\t1\t0.8\t4\n')
         with lzma.open(self.root / 'members.tsv.xz', 'rt') as stream:
             self.assertEqual(stream.read(), 'member\trepresentative\na^x_1\ta^x_1\na^x_2\ta^x_1\nb^x_1\tb^x_1\n')
         self.assertIn('decoy^c^0\tc\tC12_3_4\t4', (self.root / 'decoys.tsv').read_text())
@@ -82,9 +86,15 @@ class CatalogueTests(unittest.TestCase):
         self.collect()
         self.make()
         self.assertEqual((self.root / 'out.fna').read_text(), '>a^x_1\nACGT\n>b^x_2\nTTTTTT\n>decoy^c^0\nCCCC\n')
-        self.assertEqual((self.root / 'map.tsv').read_text(), 'gene\tcluster\tfamily\tclass\tlength\tn_members\na^x_1\tC1_0\tF1\tcore\t4\t2\nb^x_2\tC2\tF2\tsoft\t6\t3\n')
+        self.assertEqual((self.root / 'map.tsv').read_text(), 'gene\tcluster\tfamily\tclass\tlength\tn_members\tcorrected_frequency\tn_genomes\na^x_1\tC1_0\tF1\tcore\t4\t2\t1.0\t5\nb^x_2\tC2\tF2\tsoft\t6\t3\t0.8\t4\n')
         with lzma.open(self.root / 'members.tsv.xz', 'rt') as stream:
             self.assertEqual(stream.read(), 'member\trepresentative\na^x_1\ta^x_1\na^x_2\ta^x_1\nb^x_1\tb^x_2\nb^x_2\tb^x_2\nb^x_3\tb^x_2\n')
+
+    def test_no_decoys(self):
+        self.collect()
+        self.make(decoys=False)
+        self.assertEqual((self.root / 'out.fna').read_text(), '>a^x_1\nACGT\n>b^x_1\nTTTT\n')
+        self.assertEqual((self.root / 'decoys.tsv').read_text(), 'decoy_contig\tgenome\tcluster\tlength\n')
 
     def test_missing_winner(self):
         self.collect()

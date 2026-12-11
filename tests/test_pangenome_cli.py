@@ -12,7 +12,7 @@ from drakkar import cli as cli_module
 
 class PangenomeCliTests(unittest.TestCase):
     def test_profile_nonfinite_values_rejected(self):
-        for option in ('nr-identity', 'min-read-identity', 'min-copy-number', 'min-core-depth', 'min-core-breadth', 'min-breadth'):
+        for option in ('nr-identity', 'min-read-identity', 'min-copy-number', 'min-core-depth', 'min-core-breadth', 'min-breadth', 'core-min-frequency', 'min-short-breadth'):
             for value in ('nan', 'inf', '-inf'):
                 with self.subTest(option=option, value=value), self.assertRaises(SystemExit):
                     build_parser().parse_args(['profiling', '--pangenome-' + option + '=' + value])
@@ -47,16 +47,18 @@ class PangenomeCliTests(unittest.TestCase):
                 options = ["--pangenome-profile", "--pangenome-nr-identity", "0.97",
                            "--pangenome-min-read-identity", "0.8", "--pangenome-min-copy-number", "1",
                            "--pangenome-min-core-depth", "0", "--pangenome-min-core-breadth", "1",
-                           "--pangenome-min-breadth", "0"]
+                           "--pangenome-min-breadth", "0", "--pangenome-core-min-frequency", ".8",
+                           "--pangenome-min-short-breadth", "1", "--no-pangenome-decoys"]
                 args = build_parser().parse_args([command, *options])
                 self.assertEqual([getattr(args, "pangenome_" + name) for name in PANGENOME_PROFILE_DEFAULTS],
-                                 [True, 0.97, 0.8, 1, 0, 1, 0])
+                                 [True, 0.97, 0.8, 1, 0, 1, 0, .8, 1, False])
                 self.assertFalse(build_parser().parse_args([command, "--pangenome-profile", "--no-pangenome-profile"]).pangenome_profile)
 
     def test_profile_invalid_values(self):
         invalid = {"nr-identity": ("0.9", "1.1"), "min-read-identity": ("0", "1.1"),
                    "min-copy-number": ("0", "-1"), "min-core-depth": ("-1",),
-                   "min-core-breadth": ("-0.1", "1.1"), "min-breadth": ("-0.1", "1.1")}
+                   "min-core-breadth": ("-0.1", "1.1"), "min-breadth": ("-0.1", "1.1"),
+                   "core-min-frequency": ("0", "1.1"), "min-short-breadth": ("-0.1", "1.1")}
         for command in ("profiling", "complete"):
             for name, values in invalid.items():
                 for value in (*values, "nan", "inf", "-inf"):

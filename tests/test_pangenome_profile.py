@@ -16,8 +16,8 @@ class ProfileTest(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.d = Path(self.tmp.name)
         rows = [('g1','A','a','core'), ('g2','A','b','core'), ('g3','A','c','core'), ('g4','A','double','shell'), ('g5','A','low','shell'), ('g6','A','missing','shell'), ('g7','B','b1','core'), ('g8','C','c1','soft_core'), ('g9','D','d1','cloud')]
-        pd.DataFrame([(*r, 100, 1) for r in rows], columns=['gene','cluster','family','class','length','n_members']).to_csv(self.d/'map', sep='\t', index=False)
-        cov = [('g1',4,100,4), ('g2',4,100,4), ('g3',4,100,4), ('g4',8,100,8), ('g5',1,100,.8), ('g7',1,100,1), ('g8',4,100,4), ('decoy^x',100,100,100)]
+        pd.DataFrame([(*r, 600, 1, 1.0, 5) for r in rows], columns=['gene','cluster','family','class','length','n_members','corrected_frequency','n_genomes']).to_csv(self.d/'map', sep='\t', index=False)
+        cov = [('g1',16,600,4), ('g2',16,600,4), ('g3',16,600,4), ('g4',32,600,8), ('g5',3.2,600,.8), ('g7',4,600,1), ('g8',16,600,4), ('decoy^x',100,100,100)]
         pd.DataFrame(cov, columns=['#rname','numreads','covbases','meandepth']).to_csv(self.d/'cov', sep='\t', index=False)
 
     def run_script(self, script, *args):
@@ -29,13 +29,14 @@ class ProfileTest(unittest.TestCase):
         return f, s
 
     def test_alleles_and_na_sample(self):
-        rows = [('x1', 'A', 'alleles', 'core', 100, 1), ('x2', 'A', 'alleles', 'core', 100, 1), ('x3', 'A', 'alleles', 'core', 100, 1)]
-        pd.DataFrame(rows, columns=['gene', 'cluster', 'family', 'class', 'length', 'n_members']).to_csv(self.d/'map', sep='\t', index=False)
+        rows = [('x1', 'A', 'alleles', 'core', 600, 1, 1., 5), ('x2', 'A', 'alleles', 'core', 600, 1, 1., 5), ('x3', 'A', 'alleles', 'core', 600, 1, 1., 5)]
+        pd.DataFrame(rows, columns=['gene', 'cluster', 'family', 'class', 'length', 'n_members', 'corrected_frequency', 'n_genomes']).to_csv(self.d/'map', sep='\t', index=False)
         for depths in ((10, 0, 0), (5, 5, 0)):
-            pd.DataFrame([(f'x{i+1}', d, 100 if d else 0, d) for i, d in enumerate(depths)], columns=['#rname', 'numreads', 'covbases', 'meandepth']).to_csv(self.d/'cov', sep='\t', index=False)
+            pd.DataFrame([(f'x{i+1}', d * 4, 600 if d else 0, d) for i, d in enumerate(depths)], columns=['#rname', 'numreads', 'covbases', 'meandepth']).to_csv(self.d/'cov', sep='\t', index=False)
             f, species = self.profile('NA')
             row = pd.read_csv(f, sep='\t').iloc[0]
-            self.assertEqual((row.depth, row.breadth, row.mean_gene_length, row.n_genes), (10, 1, 100, 3))
+            self.assertAlmostEqual(row.depth, 10 * 600 / 451)
+            self.assertEqual((row.breadth, row.mean_gene_length, row.n_genes), (1, 600, 3))
         self.run_script('pg_profile_merge.py', '--families', f, '--species', species, '--out-species', self.d/'all', '--out-clusters-dir', self.d/'out')
         self.assertIn('NA', pd.read_csv(self.d/'out/A/profile_presence.tsv.xz', sep='\t').columns)
         self.assertEqual(pd.read_csv(self.d/'all', sep='\t', keep_default_na=False)['sample'].iloc[0], 'NA')
@@ -73,7 +74,9 @@ class ProfileTest(unittest.TestCase):
         self.assertEqual(s.loc['C','status'], 'soft_core_fallback')
         self.assertEqual(s.loc['D','status'], 'unassessable')
         self.assertTrue(pd.isna(f.loc['d1','copy_number']))
-        self.assertEqual(s.loc['A','core_depth'], 4)
+        self.assertAlmostEqual(s.loc['A','core_depth'], 4 * 600 / 451)
+        self.assertEqual(s.loc['A','read_length'], 150)
+        self.assertEqual(s.loc['A','n_core_families_used'], 3)
         altered = self.profile('override', '--min-core-depth', '1', '--min-copy-number', '.1')
         self.assertTrue(pd.read_csv(altered[1], sep='\t').set_index('cluster').loc['B','detected'])
         self.run_script('pg_profile_merge.py', '--families', *(p[0] for p in paths), '--species', *(p[1] for p in paths), '--out-species', self.d/'all.tsv.xz', '--out-clusters-dir', self.d/'clusters')
@@ -104,6 +107,61 @@ class ProfileTest(unittest.TestCase):
         self.assertAlmostEqual(stats.fraction_multimapped, .3)
         self.run_script('pg_profile_stats.py', '--merge', self.d/'stats', '--out', self.d/'mergedstats.xz')
         self.assertEqual(pd.read_csv(self.d/'mergedstats.xz', sep='\t').iloc[0]['sample'], 'z')
+        (self.d/'idx').write_text('g1\t600\t5\t0\n*\t0\t0\t9\n')
+        self.run_script('pg_profile_stats.py', '--idxstats', self.d/'idx', '--gene-map', self.d/'map', '--sample', 'z', '--out', self.d/'nodecoystats')
+        self.assertEqual(pd.read_csv(self.d/'nodecoystats', sep='\t').iloc[0]['mapped_reads_decoys'], 0)
+
+    def test_length_correction_and_short_presence(self):
+        lengths = (250, 400, 800, 1500, 3000)
+        rows = [(f'g{length}', 'A', f'f{length}', 'core', length, 1, 1., 5) for length in lengths]
+        rows.append(('lowshort', 'A', 'lowshort', 'shell', 250, 1, .2, 1))
+        pd.DataFrame(rows, columns=['gene', 'cluster', 'family', 'class', 'length', 'n_members', 'corrected_frequency', 'n_genomes']).to_csv(self.d/'map', sep='\t', index=False)
+        depth, read_length = 30, 150
+        coverage = [(f'g{length}', depth * (length - read_length + 1) / read_length,
+                     length, depth * (length - read_length + 1) / length) for length in lengths]
+        coverage.append(('lowshort', 3 * 101 / 150, 250, 3 * 101 / 250))
+        pd.DataFrame(coverage,
+                     columns=['#rname', 'numreads', 'covbases', 'meandepth']).to_csv(self.d/'cov', sep='\t', index=False)
+        f, s = self.profile('simulated')
+        families = pd.read_csv(f, sep='\t').set_index('family')
+        species = pd.read_csv(s, sep='\t').iloc[0]
+        self.assertEqual(species.read_length, read_length)
+        self.assertEqual(species.n_core_families_used, 4)
+        self.assertTrue(families.loc['f250', 'short'])
+        self.assertFalse(families.loc['f400', 'short'])
+        for length in lengths:
+            with self.subTest(length=length):
+                self.assertAlmostEqual(families.loc[f'f{length}', 'copy_number'], 1, delta=.01)
+        lowshort = families.loc['lowshort']
+        self.assertLess(lowshort.copy_number, .35)
+        self.assertTrue(lowshort.present)
+        self.assertTrue(families['present'].all())
+        print('Corrected copy numbers: ' + ', '.join(f'{length}: {families.loc[f"f{length}", "copy_number"]:.3f}' for length in lengths), file=sys.stderr)
+
+    def test_strict_core_and_fallbacks(self):
+        rows = [('a', 'A', 'a', 'core', .99), ('b', 'A', 'b', 'core', .8),
+                ('c', 'B', 'c', 'core', .8), ('d', 'C', 'd', 'soft_core', .8)]
+        pd.DataFrame([(*row[:4], 600, 1, row[4], 5) for row in rows],
+                     columns=['gene', 'cluster', 'family', 'class', 'length', 'n_members', 'corrected_frequency', 'n_genomes']).to_csv(self.d/'map', sep='\t', index=False)
+        pd.DataFrame([(gene, 40 if gene == 'b' else 20, 600, 10 if gene == 'b' else 5) for gene, *_ in rows],
+                     columns=['#rname', 'numreads', 'covbases', 'meandepth']).to_csv(self.d/'cov', sep='\t', index=False)
+        f, s = self.profile('strict')
+        species = pd.read_csv(s, sep='\t').set_index('cluster')
+        self.assertEqual(list(species['status']), ['core', 'core_fallback', 'soft_core_fallback'])
+        self.assertEqual(list(species['n_core_families_used']), [1, 1, 1])
+        self.assertEqual(species.loc['A', 'n_core_families'], 2)
+        self.assertGreater(pd.read_csv(f, sep='\t').set_index('family').loc['b', 'copy_number'], 1.9)
+        self.assertEqual(self.profile('relaxed', '--core-min-frequency', '.75')[1].exists(), True)
+        relaxed = pd.read_csv(self.d/'relaxeds.tsv.xz', sep='\t').set_index('cluster')
+        self.assertGreater(relaxed.loc['A', 'core_depth'], species.loc['A', 'core_depth'])
+
+    def test_no_reads(self):
+        pd.DataFrame(columns=['#rname', 'numreads', 'covbases', 'meandepth']).to_csv(self.d/'cov', sep='\t', index=False)
+        f, s = self.profile('empty')
+        species = pd.read_csv(s, sep='\t')
+        self.assertTrue(species['read_length'].isna().all())
+        self.assertFalse(species['detected'].any())
+        self.assertFalse(pd.read_csv(f, sep='\t')['present'].any())
 
 
 if __name__ == '__main__':
