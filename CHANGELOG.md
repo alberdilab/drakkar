@@ -6,7 +6,68 @@ This project tracks release notes here from this point forward.
 
 ### Added
 
-- No unreleased changes yet.
+- `drakkar profiling -t pangenomes` and `drakkar complete -t pangenomes` now
+  build one pangenome per species cluster (dRep secondary cluster with at least
+  `--pangenome-min-genomes` genomes, default 5): Prodigal genes, MMseqs2
+  protein families, and the tables `final/{families,genes}.tsv.xz`,
+  `final/summary.tsv` and `clusters/<cluster>/` under `profiling_pangenomes/`.
+  Smaller clusters appear in `summary.tsv` as `below_min_genomes`.
+- New `--pangenome-identity`, `--pangenome-coverage`, `--pangenome-cov-mode`
+  and `--pangenome-sensitivity` options to tune the family clustering, and
+  `--pangenome-core`, `--pangenome-softcore`, `--pangenome-shell` and
+  `--pangenome-core-alpha` for the classification cutoffs.
+- Graph-based family refinements, each on by default and switched off with
+  `--no-pangenome-merge-fragments`, `--no-pangenome-split-paralogs` or
+  `--no-pangenome-flag-contamination`: merging of fragmented genes (with an
+  operon veto and a protein homology check), splitting of paralogs by gene
+  neighbourhood, and flagging of families on foreign contigs (flags never
+  change the class).
+- Families are classified as `core`, `soft_core`, `shell` or `cloud` with a
+  completeness-aware test that uses the CheckM2 completeness of each genome (a
+  Poisson-binomial core test), instead of a plain presence frequency.
+- `--pangenome-annotate kegg,pfam,cazy` annotates the family representatives
+  (KEGG and Pfam `hmmscan` split into parallel chunks, dbCAN for CAZy) and
+  writes `final/family_annotations.tsv.xz`, `final/family_functions.tsv.xz`,
+  `clusters/<cluster>/annotations.tsv` and `final/feature_by_class.tsv`, a
+  Fisher-exact enrichment of functions in accessory against core families. The
+  databases are checked before launch.
+- `--pangenome-profile` maps the metagenomic reads to a catalogue of the
+  pangenome genes (collapsed at 99% within each family) and writes per-sample
+  species detection (`final/profile_species.tsv`), per-species family copy
+  number, presence and breadth matrices (`final/profile/<cluster>/`) and
+  `profiling_pangenomes.tsv`. Tune it with `--pangenome-nr-identity`,
+  `--pangenome-min-read-identity`, `--pangenome-min-copy-number`,
+  `--pangenome-min-core-depth`, `--pangenome-min-core-breadth`,
+  `--pangenome-min-breadth`, `--pangenome-core-min-frequency` and
+  `--pangenome-min-short-breadth`.
+- `--pangenome-decoys all|related|none` controls the decoy genomes in the
+  mapping index. `related` (the new default) adds only the genomes of the same
+  dRep primary cluster as a pangenome species; its validation against `all` on
+  real data is still in progress.
+- Config-only settings `PANGENOME_ANNOTATE_CHUNKS` (default 32),
+  `PANGENOME_BATCH_GENOMES` (default 60) and `PANGENOME_PROFILE_MIN_SAMPLES`
+  (default 1).
+- Each pangenome batch job now logs timestamped lines for every stage.
+- Documentation of the pangenome workflow, its options, outputs and
+  interpretation caveats, and an operations note on resources and reruns.
+
+### Changed
+
+- The pangenome workflow was rebuilt from scratch and the draft pangenome
+  workflow was removed.
+- Resource requests of the pangenome rules were right-sized from measured runs.
+
+### Fixed
+
+- Pangenome batch jobs no longer misresolve their inputs inside Slurm jobs,
+  where checkpoint-dependent inputs are still unresolved.
+- Concatenating the `hmmscan` tables of the annotation chunks no longer drops
+  hits: intermediate footers are no longer inserted between tables.
+- Read profiling no longer biases the copy number of short families: the read-end
+  effect of end-to-end alignment is corrected, and families shorter than about two
+  read lengths are flagged `short` and judged by breadth.
+- Annotation enrichment and family tables are much faster on large clusters
+  (log-space Fisher test, single-pass annotation split).
 
 ## [2.6.13] - 2026-12-05
 

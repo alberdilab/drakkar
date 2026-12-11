@@ -14,7 +14,7 @@ Full documentation lives at https://drakkar.readthedocs.io/. The README is inten
 - Run a complete genome-resolved metagenomics workflow or only the modules you need.
 - Preprocess reads with quality filtering, optional host removal, microbial fraction, and Nonpareil.
 - Assemble and bin metagenomes into MAG catalogs.
-- Dereplicate MAGs and quantify genomes or pangenomes across samples.
+- Dereplicate MAGs and quantify genomes or pangenomes across samples; pangenomes are built per species with completeness-aware core, soft-core, shell, and cloud classes, optional functional annotation, and read-based presence and copy number.
 - Annotate MAGs taxonomically and functionally with configurable annotation subsets, lossless evidence tables, provenance manifests, and per-source QC.
 - Reconcile assembly-level AMRFinderPlus and CARD/RGI calls and attach geNomad plasmid or viral context for downstream resistome analysis.
 - Map metatranscriptomes to annotated genes for expression analysis.

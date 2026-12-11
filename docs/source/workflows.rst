@@ -69,7 +69,9 @@ Options:
 - ``-m/--mode``: assembly modes such as ``individual`` and ``all``.
 - ``-b/--binners``: comma-separated binners for cataloging
   (``metabat``, ``maxbin``, ``semibin``, ``comebin``; default: all).
-- ``-t/--type``: profiling type (``genomes`` or ``pangenomes``).
+- ``-t/--type``: profiling type (``genomes`` or ``pangenomes``; see
+  :ref:`pangenomes-workflow` for ``pangenomes`` and its ``--pangenome-*``
+  options).
 - ``--annotation-type``: comma-separated annotation targets. See *Annotating*
   below for the full set.
 - ``--annotation-evalue``: maximum fallback e-value for applicable merged gene
@@ -279,7 +281,9 @@ Options:
 - ``-R/--reads_file``: sample info table with reads, using either
   ``rawreads1``/``rawreads2`` or an ENA/SRA ``accession``.
 - ``-o/--output``: output directory.
-- ``-t/--type``: profiling type (``genomes`` or ``pangenomes``).
+- ``-t/--type``: profiling type (``genomes`` or ``pangenomes``). The
+  ``pangenomes`` type builds one pangenome per species cluster and accepts the
+  ``--pangenome-*`` options described in :ref:`pangenomes-workflow`.
 - ``-f/--fraction``: compute microbial fraction with SingleM.
 - ``--subsample``: subsample supplied genome-profiling reads before mapping,
   SingleM, and input read/base counting. The optional ``subsample`` table
@@ -309,6 +313,334 @@ Genome profiling writes three tables to ``profiling_genomes/final/``:
   and are ``NA`` when ``-n/--ignore_quality`` is used without a quality file;
   ``cluster``, ``cluster_members`` (number of input bins collapsed into the
   cluster), and ``score`` come from dRep.
+
+.. _pangenomes-workflow:
+
+Pangenomes
+^^^^^^^^^^
+
+``drakkar profiling -t pangenomes`` (and ``drakkar complete -t pangenomes``)
+builds one pangenome for every species cluster, that is, every dRep secondary
+cluster with at least ``--pangenome-min-genomes`` genomes (default: ``5``). The
+dereplication and the genome catalogue are shared with genomes profiling, so the
+``profiling_genomes/`` tables are produced as well.
+
+.. code-block:: console
+
+   $ drakkar profiling -b /path/to/bins -R reads.tsv -o drakkar_output -t pangenomes
+
+Add the optional steps with ``--pangenome-annotate`` and ``--pangenome-profile``:
+
+.. code-block:: console
+
+   $ drakkar profiling -b /path/to/bins -R reads.tsv -o drakkar_output -t pangenomes \
+       --pangenome-annotate kegg,pfam,cazy --pangenome-profile
+
+For each species cluster the workflow:
+
+1. Predicts genes with Prodigal.
+2. Groups the proteins of all genomes of the cluster into gene families with
+   MMseqs2.
+3. Optionally refines the families with the gene-neighbourhood graph: merging
+   fragmented genes (vetoed by a conserved operon and checked by protein
+   homology), splitting paralogs by gene neighbourhood, and flagging families on
+   contigs that look foreign to the species.
+4. Classifies every family as ``core``, ``soft_core``, ``shell`` or ``cloud``
+   with a test that accounts for the CheckM2 completeness of each genome (see
+   :ref:`pangenomes-classes`).
+5. Optionally annotates the family representatives (``--pangenome-annotate``).
+6. Optionally maps the metagenomic reads to the pangenome genes
+   (``--pangenome-profile``) to report per-sample family presence and copy
+   number.
+
+Clusters with fewer genomes than ``--pangenome-min-genomes`` are not built. They
+only appear in ``final/summary.tsv`` with ``status`` set to
+``below_min_genomes`` (zero families, and the mean completeness of their
+genomes). If every cluster is below the minimum and ``--pangenome-profile`` is
+set, the workflow stops with an error. ``--skip-derep`` is rejected together
+with ``pangenomes``, because the species clusters come from dRep.
+
+Pangenome options
+~~~~~~~~~~~~~~~~~
+
+All options belong to ``drakkar profiling`` and ``drakkar complete``. They are
+ignored, with a warning, unless ``pangenomes`` is part of ``-t/--type``; the
+read-profiling options are also ignored, with a warning, unless
+``--pangenome-profile`` is set. Options that are on by default are switched off
+with ``--no-pangenome-<name>``, for example ``--no-pangenome-split-paralogs``.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 34 12 54
+
+   * - Option
+     - Default
+     - Meaning
+   * - ``--pangenome-min-genomes``
+     - ``5``
+     - Minimum genomes in a species cluster to build and classify its
+       pangenome (at least 2).
+   * - ``--pangenome-identity``
+     - ``0.80``
+     - Minimum protein identity of an MMseqs2 family, in (0, 1].
+   * - ``--pangenome-coverage``
+     - ``0.80``
+     - Minimum alignment coverage for family membership, in (0, 1].
+   * - ``--pangenome-cov-mode``
+     - ``0``
+     - MMseqs2 coverage mode: ``0`` both sequences, ``1`` target, ``2`` query.
+   * - ``--pangenome-sensitivity``
+     - ``7.5``
+     - MMseqs2 sensitivity, from 1 to 7.5.
+   * - ``--pangenome-core``
+     - ``0.95``
+     - Frequency a family must reach to be core.
+   * - ``--pangenome-softcore``
+     - ``0.90``
+     - Frequency used to separate soft core from the accessory classes.
+   * - ``--pangenome-shell``
+     - ``0.15``
+     - Corrected frequency from which a family is shell instead of cloud.
+   * - ``--pangenome-core-alpha``
+     - ``0.05``
+     - Significance level of the core and soft-core tests, in (0, 1).
+   * - ``--pangenome-merge-fragments``
+     - on
+     - Merge fragmented genes and alternative forms of the same gene.
+   * - ``--pangenome-split-paralogs``
+     - on
+     - Split multicopy families into conserved gene neighbourhoods.
+   * - ``--pangenome-flag-contamination``
+     - on
+     - Flag families located on contigs foreign to the species.
+   * - ``--pangenome-annotate``
+     - none
+     - Comma-separated sources to annotate the family representatives:
+       ``kegg``, ``pfam``, ``cazy``.
+   * - ``--pangenome-profile``
+     - off
+     - Map the reads to the pangenome gene catalogue and write per-sample
+       presence and copy number.
+   * - ``--pangenome-decoys``
+     - ``related``
+     - Decoy genomes in the mapping index: ``all``, ``related`` or ``none``
+       (see :ref:`pangenomes-interpretation`).
+   * - ``--pangenome-nr-identity``
+     - ``0.99``
+     - Genes of a family are collapsed at this nucleotide identity in the
+       mapping catalogue, in (0.9, 1].
+   * - ``--pangenome-min-read-identity``
+     - ``0.95``
+     - Minimum identity of a read to the gene it maps to; reads below it are
+       discarded, in (0, 1].
+   * - ``--pangenome-min-copy-number``
+     - ``0.35``
+     - Minimum copy number for a family to be present.
+   * - ``--pangenome-min-core-depth``
+     - ``3.0``
+     - Minimum median depth of the core families to call a species detected in
+       a sample.
+   * - ``--pangenome-min-core-breadth``
+     - ``0.5``
+     - Minimum mean breadth of the core families to call a species detected.
+   * - ``--pangenome-min-breadth``
+     - ``0.25``
+     - Minimum breadth of a family to be present.
+   * - ``--pangenome-core-min-frequency``
+     - ``0.95``
+     - Corrected frequency a core family needs to count towards the species
+       core depth (strict core).
+   * - ``--pangenome-min-short-breadth``
+     - ``0.75``
+     - Minimum breadth of a short family to be present.
+
+The family and classification options apply to every cluster. Breadths and
+fractions must lie in [0, 1]. The thresholds must satisfy
+``core > softcore > shell > 0`` and ``core <= 1``.
+
+Three further settings have no command-line flag. Add them to the installed
+``config.yaml`` (see ``drakkar config --edit``):
+
+- ``PANGENOME_ANNOTATE_CHUNKS``: number of chunks the representatives are split
+  into for the parallel ``hmmscan`` runs of KEGG and Pfam (default: ``32``,
+  between 1 and 1000).
+- ``PANGENOME_BATCH_GENOMES``: number of genomes processed together in one
+  Slurm job; small clusters are packed into batches up to this size, and a
+  larger cluster gets a batch of its own (default: ``60``).
+- ``PANGENOME_PROFILE_MIN_SAMPLES``: a species only gets per-sample matrices in
+  ``final/profile/`` if it is detected in at least this many samples (default:
+  ``1``).
+
+``PANGENOME_MIN_HOMOLOGY`` (default: ``0.3``) is a fourth config-only setting:
+the minimum protein homology that a fragment merge must show.
+
+Pangenome outputs
+~~~~~~~~~~~~~~~~~
+
+Everything is written under ``profiling_pangenomes/``, except the profiling
+summary that sits next to the other top-level tables.
+
+``final/`` holds the tables of all species clusters concatenated:
+
+- ``final/families.tsv.xz``: one row per gene family.
+- ``final/genes.tsv.xz``: one row per gene, linking it to its family.
+- ``final/summary.tsv``: one row per species cluster.
+
+``families.tsv.xz`` has the columns ``cluster``, ``family``,
+``representative`` (the gene that represents the family), ``n_genomes``
+(genomes containing the family), ``n_genes``, ``observed_frequency``,
+``expected_frequency_if_universal`` (mean completeness of the cluster genomes),
+``corrected_frequency`` (observed divided by expected, at most 1),
+``core_pvalue``, ``softcore_pvalue``, ``class`` (``core``, ``soft_core``,
+``shell``, ``cloud`` or ``unclassified``), ``low_confidence``,
+``mean_copy_number``, ``max_copy_number`` and ``n_paralog_genomes`` (genomes with
+more than one copy). When contamination flagging is on, a ``flagged`` column
+marks families that sit mainly on contigs foreign to the species.
+
+``genes.tsv.xz`` has the columns ``cluster``, ``gene``, ``genome`` and
+``family``.
+
+``summary.tsv`` has the columns ``cluster``, ``n_genomes``, ``n_families``,
+``n_core``, ``n_soft_core``, ``n_shell``, ``n_cloud``, ``n_unclassified``,
+``mean_completeness`` and ``status`` (``ok`` or ``below_min_genomes``).
+
+The same tables exist per species cluster in ``clusters/<cluster>/``, where
+``<cluster>`` is the dRep secondary cluster name prefixed with ``C``:
+
+- ``families.tsv``, ``genes.tsv`` and ``summary.tsv``: the cluster's rows of the
+  tables above.
+- ``matrix.tsv``: copy number of every family (rows) in every genome (columns);
+  0 means absent.
+- ``refinement.log``: the log of the refinement and classification steps.
+- ``merge_fragments.tsv``, ``merge_rejected.tsv``, ``split_paralogs.tsv``,
+  ``contigs.tsv`` and ``flags.tsv``: the merges, rejected merges and splits
+  made, the foreign-contig test per contig, and the per-family flags. They are
+  written only for the refinements that are switched on.
+- ``annotations.tsv``: the annotation hits of the cluster's families, when
+  ``--pangenome-annotate`` is set.
+
+Annotation outputs (``--pangenome-annotate``)
+.............................................
+
+The representative of every family is annotated: KEGG orthologs and Pfam
+domains with ``hmmscan``, CAZy families with dbCAN. The configured annotation
+e-value, identity and coverage thresholds apply (see ``--annotation-evalue`` and
+the related options). Results are in ``final/``:
+
+- ``final/family_annotations.tsv.xz``: one row per family with the columns
+  ``cluster``, ``family``, ``class``, ``n_genomes``, ``gene``, ``annotated``,
+  ``n_hits``, ``ko``, ``ko_name``, ``pfam``, ``pfam_names``, ``cazy`` and
+  ``best_source``. Multiple Pfam and CAZy entries are separated by ``;``.
+- ``final/family_functions.tsv.xz``: one row per family and annotation hit.
+- ``final/feature_by_class.tsv``: enrichment of each function (KO, Pfam domain
+  or CAZy family) in accessory (shell and cloud) against core (core and
+  soft-core) families, with a two-sided Fisher exact test and Benjamini-Hochberg
+  correction per cluster and source. Columns: ``cluster``, ``source``,
+  ``annotation_id``, ``annotation``, ``n_families``, one ``n_<class>`` column per
+  class, ``frac_accessory``, ``odds_ratio``, ``p_value``, ``p_accessory``,
+  ``p_core``, ``q_value`` and ``direction`` (``accessory`` or ``core`` when
+  ``q_value`` is below 0.05, otherwise ``ns``). Only functions found in at least
+  three families are tested. A ``__pooled__`` cluster row pools all species; it
+  violates the independence assumption because related species share functions,
+  so treat it as exploratory.
+
+Profiling outputs (``--pangenome-profile``)
+...........................................
+
+The reads are mapped with Bowtie2 (end to end) to a catalogue of the pangenome
+genes, collapsed at ``--pangenome-nr-identity`` within each family, plus the
+decoy genomes. Reads with more mismatches than ``1 - --pangenome-min-read-identity``
+allows are discarded.
+
+- ``final/profile_species.tsv``: one row per species cluster and sample, with
+  the columns ``sample``, ``cluster``, ``n_families``, ``n_core_families``,
+  ``n_core_families_used``, ``core_depth`` (median depth of the core families
+  used), ``core_breadth``, ``core_reads``, ``family_reads``, ``read_length``,
+  ``detected`` and ``status``. A species is detected when ``core_depth`` and
+  ``core_breadth`` reach ``--pangenome-min-core-depth`` and
+  ``--pangenome-min-core-breadth``. ``status`` is ``core`` (strict core used),
+  ``core_fallback`` (no family reaches ``--pangenome-core-min-frequency``, so
+  all core families are used), ``soft_core_fallback`` or ``unassessable``.
+- ``final/profile/<cluster>/profile_copy_number.tsv.xz``,
+  ``profile_presence.tsv.xz`` and ``profile_breadth.tsv.xz``: matrices with the
+  families as rows and the samples as columns. Copy number is the family depth
+  relative to the median core depth of the species in that sample. Presence is
+  1 or 0. Breadth is the fraction of the family covered. Clusters appear here
+  only if detected in at least ``PANGENOME_PROFILE_MIN_SAMPLES`` samples.
+- ``profiling_pangenomes.tsv`` (in the output directory): one row per sample with
+  ``sample``, ``total_reads``, ``mapped_reads_catalogue``,
+  ``mapped_reads_pangenome_genes``, ``mapped_reads_decoys``,
+  ``fraction_pangenome_of_mapped``, ``mapped_reads_mapq2plus`` and
+  ``fraction_multimapped``.
+
+A family is present in a sample when the species is detected there and the family
+has a copy number of at least ``--pangenome-min-copy-number`` and a breadth of
+at least ``--pangenome-min-breadth``. Short families are judged by breadth alone
+(at least ``--pangenome-min-short-breadth``).
+
+.. _pangenomes-classes:
+
+Family classes
+~~~~~~~~~~~~~~
+
+Genomes from metagenomes are incomplete, so a family absent from a few genomes
+is not necessarily accessory. For each family DRAKKAR compares the number of
+genomes that carry it with the number expected if the family were universal,
+given the CheckM2 completeness of every genome (a Poisson-binomial test at
+``--pangenome-core-alpha``):
+
+- ``core``: the number of genomes is compatible with a family present in at
+  least ``--pangenome-core`` of the genomes.
+- ``soft_core``: rejected as core, but not rejected at ``--pangenome-softcore``.
+- ``shell``: neither, with a completeness-corrected frequency of at least
+  ``--pangenome-shell``.
+- ``cloud``: the rest.
+- ``unclassified``: the cluster has fewer genomes than
+  ``--pangenome-min-genomes``.
+
+.. _pangenomes-interpretation:
+
+How to read the results
+~~~~~~~~~~~~~~~~~~~~~~~
+
+- **Small clusters give coarse classes.** With 5 or 6 genomes the core test
+  cannot separate a family found in 4 of 5 genomes from a true core family, and
+  no cloud class is possible below 7 genomes at the default shell cutoff: a
+  family present in a single genome has a corrected frequency of at least 1/6
+  (above 0.15). Enrichment tests (``feature_by_class.tsv``) have little power in
+  such clusters.
+- **Flags are a heuristic.** The ``flagged`` column marks families located mainly
+  on contigs that share few families with the rest of the species (possible alien
+  or contaminating contigs). Flags never change the class of a family; filter on
+  them yourself if needed.
+- **Species core depth uses strict core.** The core depth that every copy number
+  is relative to is the median depth of the core families whose corrected
+  frequency is at least ``--pangenome-core-min-frequency`` (default ``0.95``).
+  The ``status`` column of ``profile_species.tsv`` tells when a fallback was
+  used.
+- **Copy number is relative and corrected for read ends.** End-to-end alignment
+  lowers the depth at both ends of a gene, so the depth is corrected for read
+  length. Families shorter than about two read lengths are flagged ``short`` and
+  are judged by breadth, not by copy number.
+- **False absences are possible.** Reads from strain alleles that differ from the
+  catalogue by more than ``1 - --pangenome-min-read-identity`` are not counted.
+- **Shared reads are split.** A read that matches near-identical genes of
+  different families is assigned to one of them at random, so their depths are
+  split. ``fraction_multimapped`` in ``profiling_pangenomes.tsv`` shows how
+  common this is.
+- **Empty means not detected, not zero.** The copy-number and presence matrices
+  hold ``NA`` (empty) in the samples where the species is not detected.
+  Breadth is reported for all samples.
+- **Decoys.** The mapping index can contain genomes of other species so that
+  their reads do not map to the pangenome genes. ``all`` adds the representative
+  genome of every non-pangenome species cluster, ``related`` only those of the
+  same dRep primary cluster as a pangenome species, and ``none`` adds no decoys.
+  On a real dataset without decoys, low-abundance species were inflated by
+  related taxa (a core depth of 81x against 15x) while their detection did not
+  change. The full decoy set cost 4 to 6 times more mapping time and a 4 GB
+  index. ``related`` is the new default; its validation against the full set on
+  real data is still in progress, so no results are claimed for it yet. Use
+  ``all`` when accuracy for low-abundance species matters more than time.
 
 Annotating
 ^^^^^^^^^^

@@ -860,6 +860,34 @@ The reinstall replaces ``workflow/config.yaml`` with the defaults of the new
 release, so ``drakkar update`` saves the database paths beforehand and writes
 them back afterwards; see :ref:`config-across-upgrades`.
 
+Pangenome runs
+--------------
+
+Operational notes for ``drakkar profiling -t pangenomes`` (see
+:ref:`pangenomes-workflow` for the outputs and options).
+
+- **Resources measured on real runs.** The family step of a species cluster with
+  206 genomes took about 15 minutes and 2.5 GB of memory in its batch job. KEGG
+  and Pfam annotation of 52,000 family representatives took about 30 minutes of
+  wall time with the default 32 chunks. The mapping time of ``--pangenome-profile``
+  depends on the size of the catalogue and on ``--pangenome-decoys``: the full
+  decoy set (``all``) cost 4 to 6 times more mapping time and a 4 GB index than
+  a catalogue without decoys.
+- **Editing a rule or a config value does not rerun finished steps.** The
+  Snakemake profiles use ``rerun-trigger: mtime``, so in an existing output
+  directory a changed option or config value, such as a new
+  ``--pangenome-identity``, leaves completed steps untouched. Move aside the
+  outputs you want regenerated under ``profiling_pangenomes/`` (the whole folder
+  to rebuild every pangenome) or use a new output directory.
+- **Annotation databases.** ``--pangenome-annotate`` needs the databases of the
+  chosen sources: KEGG for ``kegg``, Pfam for ``pfam`` and dbCAN (CAZy) for
+  ``cazy``. They are checked before the workflow is launched, like the databases
+  of ``drakkar annotating``; see `Database preflight checks`_.
+- **Changing the chunk count is safe.** ``PANGENOME_ANNOTATE_CHUNKS`` (default
+  ``32``) sets how many parallel ``hmmscan`` jobs split the representatives.
+  Chunk directories are named after the chunk count, so a new value builds new
+  chunks instead of reusing or mixing the old ones.
+
 Outputs
 -------
 
@@ -869,7 +897,10 @@ Key output locations:
 - ``cataloging/``: assemblies, bins, and bin metadata.
 - ``cataloging.tsv``: assembly, mapping, and binning summary table.
 - ``profiling_genomes/``: dereplication, mapping, and abundance tables.
-- ``profiling_pangenomes/``: pangenome profiling outputs.
+- ``profiling_pangenomes/``: pangenomes, family annotations, and read-profiling
+  outputs (see :ref:`pangenomes-workflow`).
+- ``profiling_pangenomes.tsv``: read-mapping summary per sample of the pangenome
+  profiling.
 - ``annotating/``: annotation tables and provenance sidecars; see
   :doc:`annotation_tables` for the gene-table schema and 1.x migration guide.
 - ``expressing/``: expression outputs.
