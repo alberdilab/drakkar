@@ -1,15 +1,22 @@
 import contextlib
 import io
+import inspect
 import sys
 import unittest
 from unittest.mock import patch
 
 from drakkar.cli_main import main
-from drakkar.cli_parser import PANGENOME_DEFAULTS, build_parser
+from drakkar.cli_parser import PANGENOME_DEFAULTS, PANGENOME_PROFILE_DEFAULTS, build_parser
 from drakkar import cli as cli_module
 
 
 class PangenomeCliTests(unittest.TestCase):
+    def test_profile_nonfinite_values_rejected(self):
+        for option in ('nr-identity', 'min-read-identity', 'min-copy-number', 'min-core-depth', 'min-core-breadth', 'min-breadth'):
+            for value in ('nan', 'inf', '-inf'):
+                with self.subTest(option=option, value=value), self.assertRaises(SystemExit):
+                    build_parser().parse_args(['profiling', '--pangenome-' + option + '=' + value])
+
     def test_defaults_and_overrides(self):
         for command in ("profiling", "complete"):
             with self.subTest(command=command):
@@ -30,6 +37,63 @@ class PangenomeCliTests(unittest.TestCase):
         for options in cases:
             with self.subTest(options=options), patch.object(sys, "argv", ["drakkar", "profiling", *options]), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 main()
+
+    def test_profile_defaults_overrides_and_boolean_pair(self):
+        for command in ("profiling", "complete"):
+            with self.subTest(command=command):
+                args = build_parser().parse_args([command])
+                for name, value in PANGENOME_PROFILE_DEFAULTS.items():
+                    self.assertEqual(getattr(args, "pangenome_" + name), value)
+                options = ["--pangenome-profile", "--pangenome-nr-identity", "0.97",
+                           "--pangenome-min-read-identity", "0.8", "--pangenome-min-copy-number", "1",
+                           "--pangenome-min-core-depth", "0", "--pangenome-min-core-breadth", "1",
+                           "--pangenome-min-breadth", "0"]
+                args = build_parser().parse_args([command, *options])
+                self.assertEqual([getattr(args, "pangenome_" + name) for name in PANGENOME_PROFILE_DEFAULTS],
+                                 [True, 0.97, 0.8, 1, 0, 1, 0])
+                self.assertFalse(build_parser().parse_args([command, "--pangenome-profile", "--no-pangenome-profile"]).pangenome_profile)
+
+    def test_profile_invalid_values(self):
+        invalid = {"nr-identity": ("0.9", "1.1"), "min-read-identity": ("0", "1.1"),
+                   "min-copy-number": ("0", "-1"), "min-core-depth": ("-1",),
+                   "min-core-breadth": ("-0.1", "1.1"), "min-breadth": ("-0.1", "1.1")}
+        for command in ("profiling", "complete"):
+            for name, values in invalid.items():
+                for value in (*values, "nan", "inf", "-inf"):
+                    with self.subTest(command=command, name=name, value=value), patch.object(sys, "argv", ["drakkar", command, "--pangenome-" + name + "=" + value]), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                        main()
+            with patch.object(sys, "argv", ["drakkar", command, "--skip-derep", "-t", "pangenomes"]), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                main()
+
+    def test_profile_warnings_and_config(self):
+        for command in ("profiling", "complete"):
+            for kind, options, expected_warning in (
+                ("pangenomes", ["--pangenome-min-breadth", "0.4"], "ignored unless --pangenome-profile is set"),
+                ("genomes", ["--pangenome-profile"], "ignored unless pangenomes is included in --type"),
+                ("pangenomes", [], None),
+                ("pangenomes", ["--pangenome-profile", "--pangenome-min-breadth", "0.4"], None),
+            ):
+                captured = {}
+                def stop():
+                    captured.update(inspect.currentframe().f_back.f_locals["pangenome_options"])
+                    raise RuntimeError
+                with self.subTest(command=command, kind=kind, options=options), patch.object(sys, "argv", ["drakkar", command, "-t", kind, *options]), patch("drakkar.cli_main.display_drakkar", new=stop), patch("drakkar.cli_main.print") as output, self.assertRaises(RuntimeError):
+                    main()
+                if expected_warning:
+                    self.assertTrue(any(expected_warning in call.args[0] for call in output.call_args_list))
+                with patch.object(cli_module, "config_vars", {"SNAKEMAKE_MODULE": "snakemake"}), patch.object(cli_module, "run_subprocess_with_logging") as run:
+                    cli_module.run_snakemake_profiling(command, "project", kind, "/tmp/output", "/tmp/envs", "local", False, 0.98, False, None, pangenome_options=captured)
+                    cmd = run.call_args.args[0][2]
+                    enabled = kind == "pangenomes" and "--pangenome-profile" in options
+                    for name, default in PANGENOME_PROFILE_DEFAULTS.items():
+                        value = 0.4 if name == "min_breadth" else (True if name == "profile" else default)
+                        self.assertEqual(f"PANGENOME_{name.upper()}={value}" in cmd, enabled)
+                    if not enabled:
+                        old_options = {"PANGENOME_" + name.upper(): value for name, value in PANGENOME_DEFAULTS.items()}
+                        cli_module.run_snakemake_profiling(command, "project", kind, "/tmp/output", "/tmp/envs", "local", False, 0.98, False, None, pangenome_options=old_options)
+                        self.assertEqual(cmd, run.call_args.args[0][2])
+                        self.assertNotIn("PANGENOME_PROFILE", cmd)
+                        self.assertNotIn("PANGENOME_MIN_BREADTH", cmd)
 
     def test_nonfinite_annotation_evalue(self):
         for command in ('profiling', 'complete'):

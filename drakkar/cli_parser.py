@@ -111,16 +111,25 @@ PANGENOME_DEFAULTS = {
 }
 
 
+PANGENOME_PROFILE_DEFAULTS = {
+    "profile": False, "nr_identity": 0.99, "min_read_identity": 0.95,
+    "min_copy_number": 0.35, "min_core_depth": 3.0,
+    "min_core_breadth": 0.5, "min_breadth": 0.25,
+}
+
+
 def add_pangenome_arguments(parser):
     parser.add_argument("--pangenome-annotate", default="", metavar="SOURCES",
                         help="Comma-separated annotation sources: " + ", ".join(PANGENOME_ANNOTATION_SOURCES))
-    for name, default in PANGENOME_DEFAULTS.items():
+    for name, default in {**PANGENOME_DEFAULTS, **PANGENOME_PROFILE_DEFAULTS}.items():
         option = "--pangenome-" + name.replace("_", "-")
         kwargs = {"default": default, "help": f"Pangenome {name.replace('_', ' ')}. Default: {default}"}
+        if name == "profile":
+            kwargs["help"] = "Map reads to the pangenome gene catalogue and generate per-sample presence and copy-number tables. Default: False"
         if isinstance(default, bool):
             kwargs["action"] = argparse.BooleanOptionalAction
         else:
-            kwargs["type"] = type(default)
+            kwargs["type"] = nonnegative_float if name in PANGENOME_PROFILE_DEFAULTS else type(default)
             if name == "cov_mode":
                 kwargs["choices"] = (0, 1, 2)
         parser.add_argument(option, **kwargs)
@@ -561,7 +570,7 @@ def build_parser():
         sections=[
             ("Input Sources", ["input", "file", "reference", "reference_index"]),
             ("Workflow Scope", ["mode", "binners", "type", "annotation_type", "gtdb_version", "gtdb_scratch", "annotation_evalue", "annotation_identity", "annotation_query_coverage", "annotation_target_coverage", "min_completeness", "max_contamination", "min_bin_length", "max_bin_length", "multicoverage", "fraction", "nonpareil", "sanitize", "subsample", "ani"]),
-            ("Pangenome Settings", ["pangenome_annotate"] + ["pangenome_" + name for name in PANGENOME_DEFAULTS]),
+            ("Pangenome Settings", ["pangenome_annotate"] + ["pangenome_" + name for name in (*PANGENOME_DEFAULTS, *PANGENOME_PROFILE_DEFAULTS)]),
             ("Run Configuration", ["output", "env_path", "profile", "overwrite", "skip_benchmark", "skip_database_check", "allow_database_change", "allow_annotation_change", "rebuild_stale_annotations"]),
             ("Resource Scaling", ["memory_multiplier", "time_multiplier"]),
             ("Snakemake Overrides", ["snakemake_latency_wait", "snakemake_jobs", "snakemake_cores", "snakemake_executor", "snakemake_retries", "snakemake_rerun_incomplete", "snakemake_keep_going"]),
@@ -619,7 +628,7 @@ def build_parser():
         sections=[
             ("Input Sources", ["bins_dir", "bins_file", "reads_dir", "reads_file"]),
             ("Analysis Settings", ["type", "fraction", "subsample", "ani", "ignore_quality", "quality"]),
-            ("Pangenome Settings", ["pangenome_annotate"] + ["pangenome_" + name for name in PANGENOME_DEFAULTS]),
+            ("Pangenome Settings", ["pangenome_annotate"] + ["pangenome_" + name for name in (*PANGENOME_DEFAULTS, *PANGENOME_PROFILE_DEFAULTS)]),
             ("Run Configuration", ["output", "env_path", "profile", "overwrite", "skip_benchmark", "skip_database_check", "allow_database_change", "allow_annotation_change", "rebuild_stale_annotations"]),
             ("Resource Scaling", ["memory_multiplier", "time_multiplier"]),
             ("Snakemake Overrides", ["snakemake_latency_wait", "snakemake_jobs", "snakemake_cores", "snakemake_executor", "snakemake_retries", "snakemake_rerun_incomplete", "snakemake_keep_going"]),

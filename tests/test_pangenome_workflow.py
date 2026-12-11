@@ -37,7 +37,7 @@ class WorkflowTest(unittest.TestCase):
         # job received clusters.tsv for --batches. Shell blocks must use params.
         workflow = (ROOT/'rules/profiling_pangenomes.smk').read_text()
         for name in ('pg_families_batch', 'pg_aggregate'):
-            block = re.search(rf'^rule {name}:.*?(?=^rule |\Z)', workflow, re.M | re.S).group(0)
+            block = re.search(rf'^rule {name}:.*?(?=^rule |^PG_PROFILE =|\Z)', workflow, re.M | re.S).group(0)
             shell = block.split('shell:', 1)[1]
             self.assertNotRegex(shell, r'\{input\.')
             self.assertNotIn('input.metadata', block)
@@ -121,3 +121,85 @@ class WorkflowTest(unittest.TestCase):
         target = next(line for line in profiling.splitlines() if 'family_annotations.tsv.xz' in line)
         for name in ('family_functions.tsv.xz', 'feature_by_class.tsv', '"pangenomes" in PROFILING_TYPE', 'PANGENOME_ANNOTATE'):
             self.assertIn(name, target)
+
+    def test_profile_rules_are_guarded_and_have_unique_names(self):
+        workflow = (ROOT/'rules/profiling_pangenomes.smk').read_text()
+        names = ('pg_collect_genes', 'pg_catalogue_linclust', 'pg_catalogue',
+                 'pg_index', 'pg_map', 'pg_coverage', 'pg_profile_sample',
+                 'pg_profile_sample_stats', 'pg_profile_merge', 'pg_profile_stats_merge')
+        guard = workflow.index('if PG_PROFILE:')
+        annotation = workflow.index('PG_ANNOTATE =', guard)
+        profile = workflow[guard:annotation]
+        for name in names:
+            self.assertIsNotNone(re.search(rf'^    rule {name}:', profile, re.M), name)
+            found = sum(len(re.findall(rf'^\s*rule {name}:', path.read_text(), re.M))
+                        for path in (ROOT/'rules').glob('*.smk'))
+            self.assertEqual(found, 1, name)
+        for key in ('NR_IDENTITY', 'MIN_READ_IDENTITY', 'MIN_COPY_NUMBER',
+                    'MIN_CORE_DEPTH', 'MIN_CORE_BREADTH', 'MIN_BREADTH'):
+            self.assertNotIn(f'config.get("PANGENOME_{key}"', workflow[:guard])
+            self.assertIn(f'config.get("PANGENOME_{key}"', profile)
+        self.assertNotRegex(profile, r'=\{[A-Z_]+\}')
+
+    def test_profile_checkpoint_inputs_use_fixed_paths_in_shells(self):
+        workflow = (ROOT/'rules/profiling_pangenomes.smk').read_text()
+        names = ('pg_collect_genes', 'pg_catalogue_linclust', 'pg_catalogue',
+                 'pg_index', 'pg_profile_sample', 'pg_profile_sample_stats',
+                 'pg_profile_merge', 'pg_profile_stats_merge')
+        for name in names:
+            block = re.search(rf'^    rule {name}:.*?(?=^    rule |^# PANGENOME_ANNOTATE|\Z)',
+                              workflow, re.M | re.S).group(0)
+            self.assertNotRegex(block.split('shell:', 1)[1], r'\{input\.', name)
+        map_block = re.search(r'^    rule pg_map:.*?(?=^    rule )', workflow, re.M | re.S).group(0)
+        self.assertNotIn('{input.index', map_block.split('shell:', 1)[1])
+        self.assertIn('batches=pg_batches', workflow)
+        self.assertIn('wdb=PG_WDB', workflow)
+        self.assertIn('cdb=PG_CDB', workflow)
+        self.assertIn('--batches-table {params.batches_table:q}', workflow)
+
+    def test_profile_config_guards(self):
+        workflow = (ROOT/'rules/profiling_pangenomes.smk').read_text()
+        self.assertIn('if PG_PROFILE and not batches:', workflow)
+        self.assertIn('--pangenome-profile needs at least one species cluster with >=', workflow)
+        self.assertIn('math.isfinite(value)', workflow)
+        self.assertIn('PANGENOME_PROFILE_MIN_SAMPLES', workflow)
+        self.assertIn('samtools sort -@ 4 -m 1G', workflow)
+        self.assertIn('samtools view -c -F 4 -q 2', workflow)
+        self.assertIn('profiling_pangenomes/final/profile', workflow)
+
+    def test_profile_mapping_and_final_targets(self):
+        workflow = (ROOT/'rules/profiling_pangenomes.smk').read_text()
+        snake = (ROOT/'Snakefile').read_text()
+        map_block = re.search(r'^    rule pg_map:.*?(?=^    rule )', workflow, re.M | re.S).group(0)
+        index_block = re.search(r'^    rule pg_index:.*?(?=^    rule )', workflow, re.M | re.S).group(0)
+        self.assertIn('--no-unal', map_block)
+        self.assertIn("samtools view -b -e '[NM] <= qlen * {params.max_divergence}'", map_block)
+        self.assertIn('1 - PG_MIN_READ_IDENTITY', map_block)
+        self.assertIn('samtools quickcheck', map_block)
+        self.assertIn('bowtie2-build --large-index', index_block)
+        self.assertIn('profiling_genomes/bowtie2/{{sample}}.totalreads', workflow)
+        self.assertIn('--total-reads {params.total_reads:q}', workflow)
+        profiling = snake.split('if WORKFLOW == "profiling":', 1)[1].split('if WORKFLOW == "dereplicating":', 1)[0]
+        self.assertIn('PG_PROFILE = "pangenomes" in PROFILING_TYPE and str(config.get("PANGENOME_PROFILE", False))', profiling)
+        target = next(line for line in profiling.splitlines() if 'profile_matrices.done' in line)
+        self.assertIn('profile_species.tsv', target)
+        self.assertIn('profiling_pangenomes.tsv', target)
+        self.assertIn('if PG_PROFILE else []', target)
+        self.assertIn('if SAMPLE_TO_SUBSAMPLE and ("genomes" in PROFILING_TYPE or "pangenomes" in PROFILING_TYPE):', profiling)
+
+    def test_profile_rule_resources_and_restart_markers(self):
+        workflow = (ROOT/'rules/profiling_pangenomes.smk').read_text()
+        names = ('pg_collect_genes', 'pg_catalogue_linclust', 'pg_catalogue',
+                 'pg_index', 'pg_map', 'pg_coverage', 'pg_profile_sample',
+                 'pg_profile_sample_stats', 'pg_profile_merge', 'pg_profile_stats_merge')
+        for name in names:
+            block = re.search(rf'^    rule {name}:.*?(?=^    rule |^# PANGENOME_ANNOTATE|\Z)',
+                              workflow, re.M | re.S).group(0)
+            for field in ('input:', 'output:', 'log:', 'threads:', 'resources:',
+                          'mem_mb=', 'runtime='):
+                self.assertIn(field, block, f'{name}: {field}')
+        merge = re.search(r'^    rule pg_profile_merge:.*?(?=^    rule )',
+                          workflow, re.M | re.S).group(0)
+        self.assertIn('--out-clusters-dir "$tmp/clusters"', merge)
+        self.assertLess(merge.index('for cluster_dir in'), merge.index("printf 'complete"))
+        self.assertIn('mv {output.done:q}.tmp {output.done:q}', merge)

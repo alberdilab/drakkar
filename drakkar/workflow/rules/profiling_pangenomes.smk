@@ -1,4 +1,5 @@
 import csv
+import math
 import re
 import shlex
 import sys
@@ -128,6 +129,8 @@ checkpoint pg_clusters:
                 batches.append(current); current, count = [], 0
             current.append(name); count += len(genomes)
         if current: batches.append(current)
+        if PG_PROFILE and not batches:
+            raise ValueError(f"--pangenome-profile needs at least one species cluster with >= {PG_MIN_GENOMES} genomes")
         with open(str(output.batches) + '.tmp', 'w', newline='') as handle:
             writer = csv.writer(handle, delimiter='\t', lineterminator='\n'); writer.writerow(['batch', 'clusters'])
             for i, batch in enumerate(batches, 1): writer.writerow([f'B{i:06d}', ','.join(batch)])
@@ -195,6 +198,313 @@ rule pg_aggregate:
         mkdir -p $(dirname {log:q})
         ${{CONDA_PREFIX}}/bin/python {params.script:q} --clusters {params.clusters_table:q} --input {params.clusters:q} --output {params.out:q} --min-genomes {params.min_genomes} {params.metadata} > {log:q} 2>&1
         """
+
+
+PG_PROFILE = str(config.get("PANGENOME_PROFILE", False)).strip().lower() in ("true", "1", "yes", "on")
+if PG_PROFILE:
+    PG_CATALOGUE_DIR = f"{OUTPUT_DIR}/profiling_pangenomes/catalogue"
+    PG_PROFILE_DIR = f"{OUTPUT_DIR}/profiling_pangenomes/profile"
+    PG_GENOME_CATALOGUE = f"{OUTPUT_DIR}/profiling_genomes/catalogue/genome_catalogue.fna"
+    PG_WDB = f"{OUTPUT_DIR}/profiling_genomes/drep/data_tables/Wdb.csv"
+    PG_CDB = f"{OUTPUT_DIR}/profiling_genomes/drep/data_tables/Cdb.csv"
+    PG_NR_IDENTITY = float(config.get("PANGENOME_NR_IDENTITY", 0.99))
+    PG_MIN_READ_IDENTITY = float(config.get("PANGENOME_MIN_READ_IDENTITY", 0.95))
+    PG_MIN_COPY_NUMBER = float(config.get("PANGENOME_MIN_COPY_NUMBER", 0.35))
+    PG_MIN_CORE_DEPTH = float(config.get("PANGENOME_MIN_CORE_DEPTH", 3.0))
+    PG_MIN_CORE_BREADTH = float(config.get("PANGENOME_MIN_CORE_BREADTH", 0.5))
+    PG_MIN_BREADTH = float(config.get("PANGENOME_MIN_BREADTH", 0.25))
+    PG_MIN_SAMPLES = int(config.get("PANGENOME_PROFILE_MIN_SAMPLES", 1))
+    for name, value, valid in (
+        ("PANGENOME_NR_IDENTITY", PG_NR_IDENTITY, 0.9 < PG_NR_IDENTITY <= 1),
+        ("PANGENOME_MIN_READ_IDENTITY", PG_MIN_READ_IDENTITY, 0 < PG_MIN_READ_IDENTITY <= 1),
+        ("PANGENOME_MIN_COPY_NUMBER", PG_MIN_COPY_NUMBER, PG_MIN_COPY_NUMBER > 0),
+        ("PANGENOME_MIN_CORE_DEPTH", PG_MIN_CORE_DEPTH, PG_MIN_CORE_DEPTH >= 0),
+        ("PANGENOME_MIN_CORE_BREADTH", PG_MIN_CORE_BREADTH, 0 <= PG_MIN_CORE_BREADTH <= 1),
+        ("PANGENOME_MIN_BREADTH", PG_MIN_BREADTH, 0 <= PG_MIN_BREADTH <= 1),
+    ):
+        if not math.isfinite(value) or not valid:
+            raise ValueError(f"Invalid profile threshold {name}: {value}")
+    if PG_MIN_SAMPLES < 1:
+        raise ValueError("PANGENOME_PROFILE_MIN_SAMPLES must be at least 1")
+
+    rule pg_collect_genes:
+        input: pg_batches
+        output: f"{PG_CATALOGUE_DIR}/genes_all.fna"
+        log: f"{OUTPUT_DIR}/profiling_pangenomes/logs/collect_genes.log"
+        params:
+            script=f"{PACKAGE_DIR}/workflow/scripts/pg_collect_genes.py",
+            clusters=f"{OUTPUT_DIR}/profiling_pangenomes/clusters",
+            batches_table=PG_BATCHES_TSV,
+            prodigal=f"{OUTPUT_DIR}/profiling_pangenomes/prodigal"
+        threads: 1
+        resources:
+            mem_mb=lambda wildcards, input, attempt: cap_mem_mb(max(2048, len(input) * 512) * 2 ** (attempt - 1)),
+            runtime=lambda wildcards, input, attempt: cap_runtime(max(20, len(input) * 5) * 2 ** (attempt - 1))
+        conda: f"{PACKAGE_DIR}/workflow/envs/pangenome.yaml"
+        shell:
+            """
+            mkdir -p $(dirname {output:q}) $(dirname {log:q})
+            ${{CONDA_PREFIX}}/bin/python {params.script:q} --clusters-dir {params.clusters:q} --batches-table {params.batches_table:q} --prodigal {params.prodigal:q} --out-fna {output:q}.tmp > {log:q} 2>&1
+            mv {output:q}.tmp {output:q}
+            """
+
+    rule pg_catalogue_linclust:
+        input: f"{PG_CATALOGUE_DIR}/genes_all.fna"
+        output: f"{PG_CATALOGUE_DIR}/nr_cluster.tsv"
+        log: f"{OUTPUT_DIR}/profiling_pangenomes/logs/catalogue_linclust.log"
+        params: module=str(config["MMSEQS2_MODULE"]), identity=PG_NR_IDENTITY
+        threads: 8
+        resources:
+            mem_mb=lambda wildcards, input, attempt: cap_mem_mb(max(8192, int(input.size_mb * 12)) * 2 ** (attempt - 1)),
+            runtime=lambda wildcards, input, attempt: cap_runtime(max(30, int(input.size_mb * 0.2)) * 2 ** (attempt - 1))
+        shell:
+            r"""
+            mkdir -p $(dirname {output:q}) $(dirname {log:q})
+            tmp=$(mktemp -d "$(dirname {output:q})/linclust.XXXXXX")
+            trap 'rm -rf "$tmp"' EXIT
+            module purge
+            module load {params.module}
+            mmseqs easy-linclust {input:q} "$tmp/nr" "$tmp/work" --min-seq-id {params.identity} -c 0.9 --cov-mode 1 --threads {threads} > {log:q} 2>&1
+            mv "$tmp/nr_cluster.tsv" {output:q}.tmp
+            mv {output:q}.tmp {output:q}
+            """
+
+    rule pg_catalogue:
+        input:
+            genes=f"{PG_CATALOGUE_DIR}/genes_all.fna",
+            nr=f"{PG_CATALOGUE_DIR}/nr_cluster.tsv",
+            genome=PG_GENOME_CATALOGUE,
+            wdb=PG_WDB,
+            clusters=PG_CLUSTERS_TSV,
+            cdb=PG_CDB,
+            batches=pg_batches
+        output:
+            fna=f"{PG_CATALOGUE_DIR}/catalogue.fna",
+            gene_map=f"{PG_CATALOGUE_DIR}/gene2family.tsv",
+            members=f"{PG_CATALOGUE_DIR}/gene_members.tsv.xz",
+            decoys=f"{PG_CATALOGUE_DIR}/decoys.tsv"
+        log: f"{OUTPUT_DIR}/profiling_pangenomes/logs/catalogue.log"
+        params:
+            script=f"{PACKAGE_DIR}/workflow/scripts/pg_make_catalogue.py",
+            genes=f"{PG_CATALOGUE_DIR}/genes_all.fna",
+            nr=f"{PG_CATALOGUE_DIR}/nr_cluster.tsv",
+            clusters=f"{OUTPUT_DIR}/profiling_pangenomes/clusters",
+            batches_table=PG_BATCHES_TSV,
+            genome=PG_GENOME_CATALOGUE,
+            wdb=PG_WDB,
+            clusters_table=PG_CLUSTERS_TSV,
+            cdb=PG_CDB
+        threads: 1
+        resources:
+            mem_mb=lambda wildcards, input, attempt: cap_mem_mb(max(4096, int(input.size_mb * 5)) * 2 ** (attempt - 1)),
+            runtime=lambda wildcards, input, attempt: cap_runtime(max(30, int(input.size_mb * 0.3)) * 2 ** (attempt - 1))
+        conda: f"{PACKAGE_DIR}/workflow/envs/pangenome.yaml"
+        shell:
+            """
+            mkdir -p $(dirname {output.fna:q}) $(dirname {log:q})
+            ${{CONDA_PREFIX}}/bin/python {params.script:q} --genes-fna {params.genes:q} --mmseqs-cluster {params.nr:q} --clusters-dir {params.clusters:q} --batches-table {params.batches_table:q} --genome-catalogue {params.genome:q} --wdb {params.wdb:q} --clusters-table {params.clusters_table:q} --cdb {params.cdb:q} --out-fna {output.fna:q}.tmp --out-map {output.gene_map:q}.tmp --out-members {output.members:q}.tmp.xz --out-decoys {output.decoys:q}.tmp > {log:q} 2>&1
+            mv {output.fna:q}.tmp {output.fna:q}
+            mv {output.gene_map:q}.tmp {output.gene_map:q}
+            mv {output.members:q}.tmp.xz {output.members:q}
+            mv {output.decoys:q}.tmp {output.decoys:q}
+            """
+
+    rule pg_index:
+        input: f"{PG_CATALOGUE_DIR}/catalogue.fna"
+        output: index=f"{PG_CATALOGUE_DIR}/catalogue.rev.1.bt2l"
+        log: f"{OUTPUT_DIR}/profiling_pangenomes/logs/index.log"
+        params: module=str(config["BOWTIE2_MODULE"]), basename=f"{PG_CATALOGUE_DIR}/catalogue"
+        threads: 8
+        resources:
+            mem_mb=lambda wildcards, input, attempt: cap_mem_mb(max(8192, int(input.size_mb * 5)) * 2 ** (attempt - 1)),
+            runtime=lambda wildcards, input, attempt: cap_runtime(max(10, int(input.size_mb / 1024 * 2.5)) * 2 ** (attempt - 1))
+        shell:
+            r"""
+            mkdir -p $(dirname {output.index:q}) $(dirname {log:q})
+            tmp=$(mktemp -d "$(dirname {output.index:q})/index.XXXXXX")
+            trap 'rm -rf "$tmp"' EXIT
+            module purge
+            module load {params.module}
+            bowtie2-build --large-index --threads {threads} {input:q} "$tmp/catalogue" > {log:q} 2>&1
+            rm -f {output.index:q}
+            for index in "$tmp"/catalogue*.bt2l; do
+                if [[ "$index" != "$tmp/catalogue.rev.1.bt2l" ]]; then mv "$index" "$(dirname {output.index:q})/$(basename "$index")"; fi
+            done
+            mv "$tmp/catalogue.rev.1.bt2l" {output.index:q}
+            """
+
+    # Divergent alleles below the read identity threshold can cause false absences.
+    # Reads shared by near-identical genes in different families are assigned randomly,
+    # splitting depth and underestimating copy number; fraction_multimapped shows extent.
+    # The [NM] filter counts mismatches per aligned read (bowtie2 end-to-end has no
+    # soft clipping) and requires samtools >= 1.12; the configured module is 1.21.
+    rule pg_map:
+        input:
+            index=f"{PG_CATALOGUE_DIR}/catalogue.rev.1.bt2l",
+            r1=lambda wildcards: profiling_read(wildcards, 1),
+            r2=lambda wildcards: profiling_read(wildcards, 2)
+        output: f"{OUTPUT_DIR}/profiling_pangenomes/bowtie2/{{sample}}.bam"
+        log: f"{OUTPUT_DIR}/profiling_pangenomes/logs/map_{{sample}}.log"
+        params:
+            bowtie2_module=str(config["BOWTIE2_MODULE"]),
+            samtools_module=str(config["SAMTOOLS_MODULE"]),
+            basename=f"{PG_CATALOGUE_DIR}/catalogue",
+            max_divergence=f"{1 - PG_MIN_READ_IDENTITY:.8g}"
+        threads: 16
+        resources:
+            mem_mb=lambda wildcards, input, attempt: cap_mem_mb(max(8192, int(input.size_mb * 10)) * 2 ** (attempt - 1)),
+            runtime=lambda wildcards, input, attempt: cap_runtime(max(15, int(input.size_mb / 20)) * 2 ** (attempt - 1))
+        shell:
+            """
+            mkdir -p $(dirname {output:q}) $(dirname {log:q})
+            module purge
+            module load {params.bowtie2_module} {params.samtools_module}
+            set -o pipefail
+            bowtie2 -x {params.basename:q} -1 {input.r1:q} -2 {input.r2:q} --no-unal -p {threads} 2> {log:q} | samtools view -b -e '[NM] <= qlen * {params.max_divergence}' - 2>> {log:q} | samtools sort -@ 4 -m 1G -O BAM -o {output:q}.tmp - 2>> {log:q}
+            samtools quickcheck -v {output:q}.tmp >> {log:q} 2>&1
+            mv {output:q}.tmp {output:q}
+            """
+
+    rule pg_coverage:
+        input: f"{OUTPUT_DIR}/profiling_pangenomes/bowtie2/{{sample}}.bam"
+        output:
+            bai=f"{OUTPUT_DIR}/profiling_pangenomes/bowtie2/{{sample}}.bam.bai",
+            coverage=f"{OUTPUT_DIR}/profiling_pangenomes/coverage/{{sample}}.coverage.tsv",
+            idxstats=f"{OUTPUT_DIR}/profiling_pangenomes/coverage/{{sample}}.idxstats.tsv",
+            mapq=f"{OUTPUT_DIR}/profiling_pangenomes/coverage/{{sample}}.mapq.tsv"
+        log: f"{OUTPUT_DIR}/profiling_pangenomes/logs/coverage_{{sample}}.log"
+        params: module=str(config["SAMTOOLS_MODULE"])
+        threads: 2
+        resources:
+            mem_mb=lambda wildcards, input, attempt: cap_mem_mb(max(2048, int(input.size_mb * 2)) * 2 ** (attempt - 1)),
+            runtime=lambda wildcards, input, attempt: cap_runtime(max(15, int(input.size_mb / 100)) * 2 ** (attempt - 1))
+        shell:
+            """
+            mkdir -p $(dirname {output.coverage:q}) $(dirname {log:q})
+            module purge
+            module load {params.module}
+            samtools index -@ {threads} {input:q} {output.bai:q}.tmp > {log:q} 2>&1
+            mv {output.bai:q}.tmp {output.bai:q}
+            samtools coverage {input:q} > {output.coverage:q}.tmp 2>> {log:q}
+            samtools idxstats {input:q} > {output.idxstats:q}.tmp 2>> {log:q}
+            samtools view -c -F 4 {input:q} > {output.mapq:q}.tmp 2>> {log:q}
+            samtools view -c -F 4 -q 2 {input:q} >> {output.mapq:q}.tmp 2>> {log:q}
+            mv {output.mapq:q}.tmp {output.mapq:q}
+            mv {output.coverage:q}.tmp {output.coverage:q}
+            mv {output.idxstats:q}.tmp {output.idxstats:q}
+            """
+
+    rule pg_profile_sample:
+        input:
+            coverage=f"{OUTPUT_DIR}/profiling_pangenomes/coverage/{{sample}}.coverage.tsv",
+            gene_map=f"{PG_CATALOGUE_DIR}/gene2family.tsv"
+        output:
+            families=f"{PG_PROFILE_DIR}/{{sample}}.families.tsv.xz",
+            species=f"{PG_PROFILE_DIR}/{{sample}}.species.tsv"
+        log: f"{OUTPUT_DIR}/profiling_pangenomes/logs/profile_{{sample}}.log"
+        params:
+            script=f"{PACKAGE_DIR}/workflow/scripts/pg_profile_sample.py",
+            coverage=f"{OUTPUT_DIR}/profiling_pangenomes/coverage/{{sample}}.coverage.tsv",
+            gene_map=f"{PG_CATALOGUE_DIR}/gene2family.tsv",
+            min_copy=PG_MIN_COPY_NUMBER,
+            min_core_depth=PG_MIN_CORE_DEPTH,
+            min_core_breadth=PG_MIN_CORE_BREADTH,
+            min_breadth=PG_MIN_BREADTH
+        threads: 1
+        resources:
+            mem_mb=lambda wildcards, input, attempt: cap_mem_mb(max(2048, int(input.size_mb * 5)) * 2 ** (attempt - 1)),
+            runtime=lambda wildcards, input, attempt: cap_runtime(max(15, int(input.size_mb * 0.2)) * 2 ** (attempt - 1))
+        conda: f"{PACKAGE_DIR}/workflow/envs/pangenome.yaml"
+        shell:
+            """
+            mkdir -p $(dirname {output.families:q}) $(dirname {log:q})
+            ${{CONDA_PREFIX}}/bin/python {params.script:q} --coverage {params.coverage:q} --gene-map {params.gene_map:q} --sample {wildcards.sample:q} --min-copy-number {params.min_copy} --min-core-depth {params.min_core_depth} --min-core-breadth {params.min_core_breadth} --min-breadth {params.min_breadth} --out-families {output.families:q}.tmp.xz --out-species {output.species:q}.tmp > {log:q} 2>&1
+            mv {output.families:q}.tmp.xz {output.families:q}
+            mv {output.species:q}.tmp {output.species:q}
+            """
+
+    rule pg_profile_sample_stats:
+        input:
+            idxstats=f"{OUTPUT_DIR}/profiling_pangenomes/coverage/{{sample}}.idxstats.tsv",
+            gene_map=f"{PG_CATALOGUE_DIR}/gene2family.tsv",
+            mapq=f"{OUTPUT_DIR}/profiling_pangenomes/coverage/{{sample}}.mapq.tsv",
+            total_reads=f"{OUTPUT_DIR}/profiling_genomes/bowtie2/{{sample}}.totalreads"
+        output: f"{PG_PROFILE_DIR}/{{sample}}.stats.tsv"
+        log: f"{OUTPUT_DIR}/profiling_pangenomes/logs/profile_stats_{{sample}}.log"
+        params:
+            script=f"{PACKAGE_DIR}/workflow/scripts/pg_profile_stats.py",
+            idxstats=f"{OUTPUT_DIR}/profiling_pangenomes/coverage/{{sample}}.idxstats.tsv",
+            gene_map=f"{PG_CATALOGUE_DIR}/gene2family.tsv",
+            mapq=f"{OUTPUT_DIR}/profiling_pangenomes/coverage/{{sample}}.mapq.tsv",
+            total_reads=f"{OUTPUT_DIR}/profiling_genomes/bowtie2/{{sample}}.totalreads"
+        threads: 1
+        resources:
+            mem_mb=lambda wildcards, input, attempt: cap_mem_mb(max(1024, int(input.size_mb * 2)) * 2 ** (attempt - 1)),
+            runtime=lambda wildcards, input, attempt: cap_runtime(max(10, int(input.size_mb * 0.1)) * 2 ** (attempt - 1))
+        conda: f"{PACKAGE_DIR}/workflow/envs/pangenome.yaml"
+        shell:
+            """
+            mkdir -p $(dirname {output:q}) $(dirname {log:q})
+            ${{CONDA_PREFIX}}/bin/python {params.script:q} --idxstats {params.idxstats:q} --gene-map {params.gene_map:q} --sample {wildcards.sample:q} --total-reads {params.total_reads:q} --mapq-counts {params.mapq:q} --out {output:q}.tmp > {log:q} 2>&1
+            mv {output:q}.tmp {output:q}
+            """
+
+    rule pg_profile_merge:
+        input:
+            families=expand(f"{PG_PROFILE_DIR}/{{sample}}.families.tsv.xz", sample=samples),
+            species=expand(f"{PG_PROFILE_DIR}/{{sample}}.species.tsv", sample=samples)
+        output:
+            species=f"{OUTPUT_DIR}/profiling_pangenomes/final/profile_species.tsv",
+            done=f"{OUTPUT_DIR}/profiling_pangenomes/final/profile_matrices.done"
+        log: f"{OUTPUT_DIR}/profiling_pangenomes/logs/profile_merge.log"
+        params:
+            script=f"{PACKAGE_DIR}/workflow/scripts/pg_profile_merge.py",
+            families=expand(f"{PG_PROFILE_DIR}/{{sample}}.families.tsv.xz", sample=samples),
+            species=expand(f"{PG_PROFILE_DIR}/{{sample}}.species.tsv", sample=samples),
+            clusters=f"{OUTPUT_DIR}/profiling_pangenomes/final/profile",
+            min_samples=PG_MIN_SAMPLES
+        threads: 1
+        resources:
+            mem_mb=lambda wildcards, input, attempt: cap_mem_mb(max(2048, 1024 + len(samples) * 256, int(input.size_mb * 3)) * 2 ** (attempt - 1)),
+            runtime=lambda wildcards, input, attempt: cap_runtime(max(20, len(samples) * 2, int(input.size_mb * 0.2)) * 2 ** (attempt - 1))
+        conda: f"{PACKAGE_DIR}/workflow/envs/pangenome.yaml"
+        shell:
+            r"""
+            mkdir -p $(dirname {output.species:q}) $(dirname {log:q})
+            tmp=$(mktemp -d "$(dirname {output.species:q})/profile_merge.XXXXXX")
+            trap 'rm -rf "$tmp"' EXIT
+            rm -f {output.done:q}
+            ${{CONDA_PREFIX}}/bin/python {params.script:q} --families {params.families:q} --species {params.species:q} --out-species "$tmp/profile_species.tsv" --out-clusters-dir "$tmp/clusters" --min-detected-samples {params.min_samples} > {log:q} 2>&1
+            for cluster_dir in "$tmp"/clusters/*; do
+                if [[ -d "$cluster_dir" ]]; then
+                    target={params.clusters:q}/$(basename "$cluster_dir")
+                    mkdir -p "$target"
+                    for matrix in "$cluster_dir"/*.tsv.xz; do mv "$matrix" "$target/$(basename "$matrix")"; done
+                fi
+            done
+            mv "$tmp/profile_species.tsv" {output.species:q}
+            printf 'complete\n' > {output.done:q}.tmp
+            mv {output.done:q}.tmp {output.done:q}
+            """
+
+    rule pg_profile_stats_merge:
+        input: expand(f"{PG_PROFILE_DIR}/{{sample}}.stats.tsv", sample=samples)
+        output: f"{OUTPUT_DIR}/profiling_pangenomes.tsv"
+        log: f"{OUTPUT_DIR}/profiling_pangenomes/logs/profile_stats_merge.log"
+        params:
+            script=f"{PACKAGE_DIR}/workflow/scripts/pg_profile_stats.py",
+            stats=expand(f"{PG_PROFILE_DIR}/{{sample}}.stats.tsv", sample=samples)
+        threads: 1
+        resources:
+            mem_mb=lambda wildcards, input, attempt: cap_mem_mb(max(1024, len(samples) * 64, int(input.size_mb * 3)) * 2 ** (attempt - 1)),
+            runtime=lambda wildcards, input, attempt: cap_runtime(max(10, len(samples), int(input.size_mb * 0.1)) * 2 ** (attempt - 1))
+        conda: f"{PACKAGE_DIR}/workflow/envs/pangenome.yaml"
+        shell:
+            """
+            mkdir -p $(dirname {output:q}) $(dirname {log:q})
+            ${{CONDA_PREFIX}}/bin/python {params.script:q} --merge {params.stats:q} --out {output:q}.tmp > {log:q} 2>&1
+            mv {output:q}.tmp {output:q}
+            """
 
 
 # PANGENOME_ANNOTATE_CHUNKS defaults to 32 (range 1-1000; config only, no CLI

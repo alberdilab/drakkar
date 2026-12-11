@@ -357,6 +357,8 @@ if WORKFLOW == "profiling":
 
     bins = list(BINS_TO_FILES.keys())
 
+    PG_PROFILE = "pangenomes" in PROFILING_TYPE and str(config.get("PANGENOME_PROFILE", False)).strip().lower() in ("true", "1", "yes", "on")
+
     rule all:
         input:
             *([f"{OUTPUT_DIR}/profiling_genomes/final/counts.tsv"] if "genomes" in PROFILING_TYPE else []),
@@ -366,12 +368,13 @@ if WORKFLOW == "profiling":
             *([f"{OUTPUT_DIR}/dereplicating.tsv"] if "genomes" in PROFILING_TYPE else []),
             *([f"{OUTPUT_DIR}/profiling_genomes/singlem/microbial_fraction.tsv"] if ("genomes" in PROFILING_TYPE and FRACTION) else []),
             *([f"{OUTPUT_DIR}/profiling_pangenomes/final/{name}" for name in ("families.tsv.xz", "summary.tsv", "genes.tsv.xz")] if "pangenomes" in PROFILING_TYPE else []),
-            *([f"{OUTPUT_DIR}/profiling_pangenomes/final/{name}" for name in ("family_annotations.tsv.xz", "family_functions.tsv.xz", "feature_by_class.tsv")] if "pangenomes" in PROFILING_TYPE and str(config.get("PANGENOME_ANNOTATE", "")).strip() else [])
+            *([f"{OUTPUT_DIR}/profiling_pangenomes/final/{name}" for name in ("family_annotations.tsv.xz", "family_functions.tsv.xz", "feature_by_class.tsv")] if "pangenomes" in PROFILING_TYPE and str(config.get("PANGENOME_ANNOTATE", "")).strip() else []),
+            *([f"{OUTPUT_DIR}/profiling_pangenomes/final/profile_species.tsv", f"{OUTPUT_DIR}/profiling_pangenomes/final/profile_matrices.done", f"{OUTPUT_DIR}/profiling_pangenomes.tsv"] if PG_PROFILE else [])
 
     if "genomes" in PROFILING_TYPE or "pangenomes" in PROFILING_TYPE:
         include: "rules/profiling_genomes.smk"
 
-    if SAMPLE_TO_SUBSAMPLE and "genomes" in PROFILING_TYPE:
+    if SAMPLE_TO_SUBSAMPLE and ("genomes" in PROFILING_TYPE or "pangenomes" in PROFILING_TYPE):
         include: "rules/profiling_subsample.smk"
 
     if "pangenomes" in PROFILING_TYPE:

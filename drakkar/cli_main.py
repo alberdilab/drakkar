@@ -12,7 +12,7 @@ from drakkar.cli_context import (
     WORKFLOW_RUN_COMMANDS,
     config_vars,
 )
-from drakkar.cli_parser import PANGENOME_ANNOTATION_SOURCES, PANGENOME_DEFAULTS, build_parser
+from drakkar.cli_parser import PANGENOME_ANNOTATION_SOURCES, PANGENOME_DEFAULTS, PANGENOME_PROFILE_DEFAULTS, build_parser
 from drakkar.cli_validation import (
     build_slurm_resource_overrides,
     build_snakemake_flags,
@@ -99,6 +99,19 @@ def main():
             parser.error("pangenome thresholds must satisfy 1 >= core > softcore > shell > 0")
         if not 0 < values["core_alpha"] < 1 or values["min_genomes"] < 2:
             parser.error("pangenome core-alpha must be in (0, 1) and min-genomes must be at least 2")
+        profile = {name: getattr(args, "pangenome_" + name) for name in PANGENOME_PROFILE_DEFAULTS}
+        if not 0.9 < profile["nr_identity"] <= 1:
+            parser.error("pangenome nr-identity must be in (0.9, 1]")
+        if not 0 < profile["min_read_identity"] <= 1:
+            parser.error("pangenome min-read-identity must be in (0, 1]")
+        if not 0 < profile["min_copy_number"] < float("inf"):
+            parser.error("pangenome min-copy-number must be finite and greater than 0")
+        if not 0 <= profile["min_core_depth"] < float("inf"):
+            parser.error("pangenome min-core-depth must be finite and at least 0")
+        if not (0 <= profile["min_core_breadth"] <= 1 and 0 <= profile["min_breadth"] <= 1):
+            parser.error("pangenome breadths must be in [0, 1]")
+        if not profile["profile"] and any(profile[name] != default for name, default in PANGENOME_PROFILE_DEFAULTS.items() if name != "profile"):
+            print("WARNING: pangenome profile options are ignored unless --pangenome-profile is set")
         if getattr(args, "skip_derep", False) and "pangenomes" in args.type.split(","):
             parser.error("--skip-derep only applies to genomes profiling; pangenomes needs dRep")
         sources = list(dict.fromkeys(item.strip().lower() for item in args.pangenome_annotate.split(",") if item.strip()))
@@ -106,9 +119,11 @@ def main():
         if invalid:
             parser.error("--pangenome-annotate contains unsupported sources: " + ", ".join(invalid) + "; supported sources: " + ", ".join(PANGENOME_ANNOTATION_SOURCES))
         args.pangenome_annotate = ",".join(sources)
-        if "pangenomes" not in args.type.split(",") and (values != PANGENOME_DEFAULTS or sources):
+        if "pangenomes" not in args.type.split(",") and (values != PANGENOME_DEFAULTS or sources or profile["profile"]):
             print("WARNING: pangenome options are ignored unless pangenomes is included in --type")
         pangenome_options = {"PANGENOME_" + name.upper(): value for name, value in values.items()}
+        if profile["profile"] and "pangenomes" in args.type.split(","):
+            pangenome_options.update({"PANGENOME_" + name.upper(): value for name, value in profile.items()})
         if sources and "pangenomes" in args.type.split(","):
             pangenome_options["PANGENOME_ANNOTATE"] = args.pangenome_annotate
             if getattr(args, "annotation_evalue", None) is not None:
