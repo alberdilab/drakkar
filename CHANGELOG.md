@@ -42,8 +42,9 @@ This project tracks release notes here from this point forward.
   `--pangenome-min-short-breadth`.
 - `--pangenome-decoys all|related|none` controls the decoy genomes in the
   mapping index. `related` (the new default) adds only the genomes of the same
-  dRep primary cluster as a pangenome species; its validation against `all` on
-  real data is still in progress.
+  dRep primary cluster as a pangenome species. On a real dataset it called the
+  same species as `all` and kept core depths within 7% of it, with 5 decoy
+  genomes instead of 754 and a 96 MB index instead of 4 GB.
 - Config-only settings `PANGENOME_ANNOTATE_CHUNKS` (default 32),
   `PANGENOME_BATCH_GENOMES` (default 60) and `PANGENOME_PROFILE_MIN_SAMPLES`
   (default 1).

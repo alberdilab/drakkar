@@ -638,9 +638,15 @@ How to read the results
   On a real dataset without decoys, low-abundance species were inflated by
   related taxa (a core depth of 81x against 15x) while their detection did not
   change. The full decoy set cost 4 to 6 times more mapping time and a 4 GB
-  index. ``related`` is the new default; its validation against the full set on
-  real data is still in progress, so no results are claimed for it yet. Use
-  ``all`` when accuracy for low-abundance species matters more than time.
+  index. ``related`` is the default. On the same dataset it called the same
+  species as ``all`` and kept the core depths within 0.2 to 6.7% of it (the
+  low-abundance species gave 16x against 15x), with 5 decoy genomes instead of
+  754 (16 Mbp instead of 2 Gbp) and a 96 MB index instead of 4 GB. It leaves
+  some leakage from more distant relatives: the reads on the pangenome genes
+  were 9 to 20% above those of ``all``, and about 5% of the family presence
+  calls differed, always in the direction of calling slightly more families
+  present. Use ``all`` when accuracy for low-abundance species matters more
+  than time.
 
 Annotating
 ^^^^^^^^^^
