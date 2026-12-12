@@ -697,6 +697,20 @@ The tables are written under ``profiling_pangenomes/final/strains/``:
   ``n_families``, ``n_genomes_carrying``, ``mean_span_genes``,
   ``mean_length_nt``, ``n_contigs_split``, ``prevalence`` and ``class_mix``.
 
+- ``module_profiles.tsv``: one row per module and sample with ``cluster``,
+  ``module``, ``sample``, ``n_families``, ``n_assessable`` (families with a
+  presence call in that sample), ``n_present``, ``fraction_present``,
+  ``median_copy_number`` and ``call``. The call is ``present`` when the fraction
+  of assessable families present is at least 0.8, ``absent`` when it is at most
+  0.2, ``partial`` in between, and ``NA`` when the species is not detected or
+  fewer than half of the module's families can be assessed.
+- ``module_prevalence.tsv``: one row per module with ``cluster``, ``module``,
+  ``n_families``, ``n_samples_assessable``, ``n_present``, ``n_partial``,
+  ``n_absent``, ``prevalence`` and ``median_copy_number_when_present``.
+
+Module profiles use the family-level read profiles directly, so, unlike the
+strain proportions, they do not depend on choosing reference genomes.
+
 Each cluster also has ``<cluster>/groups.tsv``, ``strain_samples.tsv``,
 ``strain_proportions.tsv``, ``modules.tsv`` and ``islands.tsv`` (the cluster's
 rows of the tables above), plus ``group_profiles.tsv.xz`` (the family profile of
@@ -796,6 +810,12 @@ How to read the results
     partly built in. The Fisher test on presence is the primary co-occurrence
     statistic. Co-occurrence needs many samples: it has low power with few, and
     groups present in fewer than 3 samples are not tested.
+  - On a species with 206 reference genomes, nearly all groups were single
+    genomes and only 4 of 15 detected sample and species combinations gave an
+    ``ok`` fit (``r_squared`` 0.42 to 0.67). The others were ``poor_fit``,
+    because a mixture of single reference genomes cannot reproduce a sample that
+    carries several divergent strains. Treat proportions on such species as
+    exploratory, and prefer the per-sample module profiles.
   - Modules are built from the variable families, which at small genome numbers
     include families of the core class that are found in all but a few genomes.
     The biggest modules were typically private mobile-element islands (phage,

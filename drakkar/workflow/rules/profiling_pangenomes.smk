@@ -941,3 +941,25 @@ if PG_STRAINS:
             mv {output.cooccurrence:q}.tmp {output.cooccurrence:q}
             mv {output.mixing:q}.tmp {output.mixing:q}
             """
+
+    rule pg_module_profiles:
+        input:
+            modules=f"{PG_STRAIN_DIR}/gene_modules.tsv", done=f"{OUTPUT_DIR}/profiling_pangenomes/final/profile_matrices.done"
+        output:
+            profiles=f"{PG_STRAIN_DIR}/module_profiles.tsv", prevalence=f"{PG_STRAIN_DIR}/module_prevalence.tsv"
+        log: f"{OUTPUT_DIR}/profiling_pangenomes/logs/module_profiles.log"
+        params:
+            script=f"{PACKAGE_DIR}/workflow/scripts/pg_module_profiles.py", modules=f"{PG_STRAIN_DIR}/gene_modules.tsv",
+            clusters=f"{OUTPUT_DIR}/profiling_pangenomes/final/profile"
+        threads: 1
+        resources:
+            mem_mb=lambda wildcards, input, attempt: cap_mem_mb(max(4096, int(input.size_mb * 64), 1024 + len(samples) * 128) * 2 ** (attempt - 1)),
+            runtime=lambda wildcards, input, attempt: cap_runtime(max(15, int(input.size_mb * 0.5)) * 2 ** (attempt - 1))
+        conda: f"{PACKAGE_DIR}/workflow/envs/pangenome.yaml"
+        shell:
+            """
+            mkdir -p $(dirname {output.profiles:q}) $(dirname {log:q})
+            ${{CONDA_PREFIX}}/bin/python {params.script:q} --modules {params.modules:q} --clusters-dir {params.clusters:q} --out-profiles {output.profiles:q}.tmp --out-prevalence {output.prevalence:q}.tmp > {log:q} 2>&1
+            mv {output.profiles:q}.tmp {output.profiles:q}
+            mv {output.prevalence:q}.tmp {output.prevalence:q}
+            """

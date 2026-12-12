@@ -63,6 +63,10 @@ This project tracks release notes here from this point forward.
   `PANGENOME_STRAIN_MIN_SUM_WEIGHTS`, `PANGENOME_STRAIN_MAX_SUM_WEIGHTS`,
   `PANGENOME_MODULE_*`). The method is experimental and not validated against
   ground truth beyond simulated mixtures and first real-data checks.
+- Per-sample gene module profiling in the strain layer
+  (`module_profiles.tsv`, `module_prevalence.tsv`): whether each module or
+  island is present, partial or absent in each sample, from the family-level
+  read profiles and without choosing reference genomes.
 - Each pangenome batch job now logs timestamped lines for every stage.
 - Documentation of the pangenome workflow, its options, outputs and
   interpretation caveats, and an operations note on resources and reruns.

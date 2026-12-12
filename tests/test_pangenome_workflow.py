@@ -240,7 +240,8 @@ class WorkflowTest(unittest.TestCase):
         guard = workflow.index('if PG_STRAINS:')
         strain = workflow[guard:]
         for name in ('pg_strain_groups', 'pg_gene_modules_cluster',
-                     'pg_strain_deconvolve', 'pg_strain_merge', 'pg_strain_cooccurrence'):
+                     'pg_strain_deconvolve', 'pg_strain_merge', 'pg_strain_cooccurrence',
+                     'pg_module_profiles'):
             block = re.search(rf'^    rule {name}:.*?(?=^    rule |\Z)', strain, re.M | re.S)
             self.assertIsNotNone(block, name)
             self.assertNotRegex(block.group(0).split('shell:', 1)[1], r'\{input\.')
@@ -264,7 +265,8 @@ class WorkflowTest(unittest.TestCase):
         target = next(line for line in snake.splitlines() if 'strain_dominance.tsv' in line)
         self.assertIn('if PG_PROFILE and PG_STRAINS else []', target)
         for name in ('strain_groups', 'strain_samples', 'strain_proportions', 'strain_dominance',
-                     'strain_cooccurrence', 'strain_mixing', 'gene_modules', 'gene_islands'):
+                     'strain_cooccurrence', 'strain_mixing', 'gene_modules', 'gene_islands',
+                     'module_profiles', 'module_prevalence'):
             self.assertIn(name + '.tsv', target)
 
     def test_batch_cluster_tables_are_not_rule_outputs(self):
