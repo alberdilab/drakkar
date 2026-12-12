@@ -233,3 +233,31 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn('--out-clusters-dir "$tmp/clusters"', merge)
         self.assertLess(merge.index('for cluster_dir in'), merge.index("printf 'complete"))
         self.assertIn('mv {output.done:q}.tmp {output.done:q}', merge)
+
+    def test_strain_rules_guard_and_targets(self):
+        workflow = (ROOT/'rules/profiling_pangenomes.smk').read_text()
+        snake = (ROOT/'Snakefile').read_text()
+        guard = workflow.index('if PG_STRAINS:')
+        strain = workflow[guard:]
+        for name in ('pg_strain_cluster_tables', 'pg_strain_groups', 'pg_gene_modules_cluster',
+                     'pg_strain_deconvolve', 'pg_strain_merge', 'pg_strain_cooccurrence'):
+            block = re.search(rf'^    rule {name}:.*?(?=^    rule |\Z)', strain, re.M | re.S)
+            self.assertIsNotNone(block, name)
+            self.assertNotRegex(block.group(0).split('shell:', 1)[1], r'\{input\.')
+            for field in ('input:', 'output:', 'log:', 'threads:', 'mem_mb=', 'runtime='):
+                self.assertIn(field, block.group(0))
+        for key in ('STRAIN_DISTANCE', 'STRAIN_MIN_CORE_DEPTH', 'STRAIN_MIN_PROPORTION',
+                    'STRAIN_MIN_INFORMATIVE', 'MODULE_MIN_COSENCE', 'MODULE_MIN_ADJACENT_FRACTION',
+                    'MODULE_MIN_SIZE', 'MODULE_MAX_GAP_GENES'):
+            self.assertNotIn(f'config.get("PANGENOME_{key}"', workflow[:guard])
+            self.assertIn(f'config.get("PANGENOME_{key}"', strain)
+            self.assertIn(f'("PANGENOME_{key}",', strain)
+        self.assertIn('if not math.isfinite(value) or not valid:', strain)
+        self.assertIn('if PG_STRAINS and not PG_PROFILE:', workflow)
+        self.assertIn('PANGENOME_STRAINS requires PANGENOME_PROFILE', workflow)
+        self.assertNotRegex(strain, r'=\{[A-Z_]+\}')
+        target = next(line for line in snake.splitlines() if 'strain_dominance.tsv' in line)
+        self.assertIn('if PG_PROFILE and PG_STRAINS else []', target)
+        for name in ('strain_groups', 'strain_samples', 'strain_proportions', 'strain_dominance',
+                     'strain_cooccurrence', 'strain_mixing', 'gene_modules', 'gene_islands'):
+            self.assertIn(name + '.tsv', target)

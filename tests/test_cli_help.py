@@ -67,6 +67,19 @@ class CliHelpTests(unittest.TestCase):
         self.assertIn("--memory-multiplier", plain)
         self.assertIn("Examples", plain)
 
+    def test_strain_options_appear_in_pangenome_help(self) -> None:
+        for command in ("profiling", "complete"):
+            with self.subTest(command=command):
+                plain = self.run_help(command)
+                self.assertIn("Pangenome Settings", plain)
+                self.assertIn("--pangenome-strains", plain)
+                self.assertIn("--no-pangenome-strains", plain)
+                self.assertIn("--pangenome-strain-distance", plain)
+                self.assertIn("--pangenome-strain-min-core-depth", plain)
+                self.assertIn("--pangenome-strain-min-proportion", plain)
+                self.assertIn("--pangenome-strain-min-informative", plain)
+                self.assertIn("experimental", plain)
+
     def test_cataloging_help_includes_binners(self) -> None:
         plain = self.run_help("cataloging")
         self.assertIn("Assembly Strategy", plain)

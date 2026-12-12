@@ -119,10 +119,17 @@ PANGENOME_PROFILE_DEFAULTS = {
 }
 
 
+PANGENOME_STRAIN_DEFAULTS = {
+    "strains": False, "strain_distance": 0.10,
+    "strain_min_core_depth": 10.0, "strain_min_proportion": 0.05,
+    "strain_min_informative": 50,
+}
+
+
 def add_pangenome_arguments(parser):
     parser.add_argument("--pangenome-annotate", default="", metavar="SOURCES",
                         help="Comma-separated annotation sources: " + ", ".join(PANGENOME_ANNOTATION_SOURCES))
-    for name, default in {**PANGENOME_DEFAULTS, **PANGENOME_PROFILE_DEFAULTS}.items():
+    for name, default in {**PANGENOME_DEFAULTS, **PANGENOME_PROFILE_DEFAULTS, **PANGENOME_STRAIN_DEFAULTS}.items():
         option = "--pangenome-" + name.replace("_", "-")
         kwargs = {"default": default, "help": f"Pangenome {name.replace('_', ' ')}. Default: {default}"}
         if name == "profile":
@@ -130,10 +137,20 @@ def add_pangenome_arguments(parser):
         if name == "decoys":
             kwargs["help"] = "Decoy genomes: all includes every non-pangenome cluster, related includes only close relatives, and none omits decoys. Related protects accuracy with a smaller, faster index; none is fastest but can overestimate low-abundance species. Default: related"
             kwargs["choices"] = ("all", "related", "none")
+        if name == "strains":
+            kwargs["help"] = "Enable experimental strain groups, per-sample proportions, co-occurrence, and gene modules/islands; requires --pangenome-profile. Default: False"
+        if name == "strain_distance":
+            kwargs["help"] = "Maximum full gene-content distance (fraction of genes not shared) for merging reference genomes into a strain group. Default: 0.1"
+        if name == "strain_min_core_depth":
+            kwargs["help"] = "Minimum species core depth in a sample for strain deconvolution. Default: 10.0"
+        if name == "strain_min_proportion":
+            kwargs["help"] = "Smallest reported strain-group proportion and co-occurrence presence threshold. Default: 0.05"
+        if name == "strain_min_informative":
+            kwargs["help"] = "Minimum informative variable families in a sample. Default: 50"
         if isinstance(default, bool):
             kwargs["action"] = argparse.BooleanOptionalAction
         else:
-            kwargs["type"] = str if name == "decoys" else nonnegative_float if name in PANGENOME_PROFILE_DEFAULTS else type(default)
+            kwargs["type"] = str if name == "decoys" else nonnegative_float if name in PANGENOME_PROFILE_DEFAULTS or (name in PANGENOME_STRAIN_DEFAULTS and isinstance(default, float)) else type(default)
             if name == "cov_mode":
                 kwargs["choices"] = (0, 1, 2)
         parser.add_argument(option, **kwargs)
@@ -574,7 +591,7 @@ def build_parser():
         sections=[
             ("Input Sources", ["input", "file", "reference", "reference_index"]),
             ("Workflow Scope", ["mode", "binners", "type", "annotation_type", "gtdb_version", "gtdb_scratch", "annotation_evalue", "annotation_identity", "annotation_query_coverage", "annotation_target_coverage", "min_completeness", "max_contamination", "min_bin_length", "max_bin_length", "multicoverage", "fraction", "nonpareil", "sanitize", "subsample", "ani"]),
-            ("Pangenome Settings", ["pangenome_annotate"] + ["pangenome_" + name for name in (*PANGENOME_DEFAULTS, *PANGENOME_PROFILE_DEFAULTS)]),
+            ("Pangenome Settings (experimental strains)", ["pangenome_annotate"] + ["pangenome_" + name for name in (*PANGENOME_DEFAULTS, *PANGENOME_PROFILE_DEFAULTS, *PANGENOME_STRAIN_DEFAULTS)]),
             ("Run Configuration", ["output", "env_path", "profile", "overwrite", "skip_benchmark", "skip_database_check", "allow_database_change", "allow_annotation_change", "rebuild_stale_annotations"]),
             ("Resource Scaling", ["memory_multiplier", "time_multiplier"]),
             ("Snakemake Overrides", ["snakemake_latency_wait", "snakemake_jobs", "snakemake_cores", "snakemake_executor", "snakemake_retries", "snakemake_rerun_incomplete", "snakemake_keep_going"]),
@@ -632,7 +649,7 @@ def build_parser():
         sections=[
             ("Input Sources", ["bins_dir", "bins_file", "reads_dir", "reads_file"]),
             ("Analysis Settings", ["type", "fraction", "subsample", "ani", "ignore_quality", "quality"]),
-            ("Pangenome Settings", ["pangenome_annotate"] + ["pangenome_" + name for name in (*PANGENOME_DEFAULTS, *PANGENOME_PROFILE_DEFAULTS)]),
+            ("Pangenome Settings (experimental strains)", ["pangenome_annotate"] + ["pangenome_" + name for name in (*PANGENOME_DEFAULTS, *PANGENOME_PROFILE_DEFAULTS, *PANGENOME_STRAIN_DEFAULTS)]),
             ("Run Configuration", ["output", "env_path", "profile", "overwrite", "skip_benchmark", "skip_database_check", "allow_database_change", "allow_annotation_change", "rebuild_stale_annotations"]),
             ("Resource Scaling", ["memory_multiplier", "time_multiplier"]),
             ("Snakemake Overrides", ["snakemake_latency_wait", "snakemake_jobs", "snakemake_cores", "snakemake_executor", "snakemake_retries", "snakemake_rerun_incomplete", "snakemake_keep_going"]),

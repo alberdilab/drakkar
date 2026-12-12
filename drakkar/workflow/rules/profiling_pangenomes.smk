@@ -760,3 +760,200 @@ if PG_ANNOTATE:
             mv {output.functions:q}.tmp.xz {output.functions:q}
             mv {output.features:q}.tmp {output.features:q}
             """
+
+# EXPERIMENTAL gene-content strain layer.
+PG_STRAINS = str(config.get("PANGENOME_STRAINS", False)).strip().lower() in ("true", "1", "yes", "on")
+if PG_STRAINS and not PG_PROFILE:
+    raise ValueError("PANGENOME_STRAINS requires PANGENOME_PROFILE")
+
+if PG_STRAINS:
+    import json
+
+    PG_STRAIN_DISTANCE = float(config.get("PANGENOME_STRAIN_DISTANCE", 0.10))
+    PG_STRAIN_DEPTH = float(config.get("PANGENOME_STRAIN_MIN_CORE_DEPTH", 10.0))
+    PG_STRAIN_PROPORTION = float(config.get("PANGENOME_STRAIN_MIN_PROPORTION", 0.05))
+    PG_STRAIN_INFORMATIVE = int(config.get("PANGENOME_STRAIN_MIN_INFORMATIVE", 50))
+    PG_MODULE_COSENCE = float(config.get("PANGENOME_MODULE_MIN_COSENCE", 0.9))
+    PG_MODULE_ADJACENT = float(config.get("PANGENOME_MODULE_MIN_ADJACENT_FRACTION", 0.7))
+    PG_MODULE_SIZE = int(config.get("PANGENOME_MODULE_MIN_SIZE", 3))
+    PG_MODULE_GAP = int(config.get("PANGENOME_MODULE_MAX_GAP_GENES", 2))
+    for name, value, valid in (
+        ("PANGENOME_STRAIN_DISTANCE", PG_STRAIN_DISTANCE, 0 < PG_STRAIN_DISTANCE < 1),
+        ("PANGENOME_STRAIN_MIN_CORE_DEPTH", PG_STRAIN_DEPTH, PG_STRAIN_DEPTH >= 0),
+        ("PANGENOME_STRAIN_MIN_PROPORTION", PG_STRAIN_PROPORTION, 0 < PG_STRAIN_PROPORTION <= 0.5),
+        ("PANGENOME_STRAIN_MIN_INFORMATIVE", PG_STRAIN_INFORMATIVE, PG_STRAIN_INFORMATIVE >= 5),
+        ("PANGENOME_MODULE_MIN_COSENCE", PG_MODULE_COSENCE, 0 <= PG_MODULE_COSENCE <= 1),
+        ("PANGENOME_MODULE_MIN_ADJACENT_FRACTION", PG_MODULE_ADJACENT, 0 <= PG_MODULE_ADJACENT <= 1),
+        ("PANGENOME_MODULE_MIN_SIZE", PG_MODULE_SIZE, PG_MODULE_SIZE >= 1),
+        ("PANGENOME_MODULE_MAX_GAP_GENES", PG_MODULE_GAP, PG_MODULE_GAP >= 0),
+    ):
+        if not math.isfinite(value) or not valid:
+            raise ValueError(f"Invalid strain threshold {name}: {value}")
+
+    PG_STRAIN_DIR = f"{OUTPUT_DIR}/profiling_pangenomes/final/strains"
+    PG_CLUSTER_DIR = f"{OUTPUT_DIR}/profiling_pangenomes/clusters"
+    PG_FAMILY_FILES = [f"{PG_PROFILE_DIR}/{sample}.families.tsv.xz" for sample in samples]
+    PG_SPECIES_FILES = [f"{PG_PROFILE_DIR}/{sample}.species.tsv" for sample in samples]
+
+    def pg_strain_clusters(wildcards):
+        result = pg_checkpoint(wildcards)
+        return [cluster for row in pg_table(result.batches) for cluster in row['clusters'].split(',') if cluster]
+
+    def pg_strain_batch(wildcards):
+        result = pg_checkpoint(wildcards)
+        batch = next(row['batch'] for row in pg_table(result.batches) if wildcards.cluster in row['clusters'].split(','))
+        return f"{OUTPUT_DIR}/profiling_pangenomes/batches/{batch}.done"
+
+    def pg_strain_proteins(wildcards):
+        result = pg_checkpoint(wildcards)
+        names = next(row['genomes'].split(',') for row in pg_table(result.clusters) if row['cluster'] == wildcards.cluster)
+        return [f"{OUTPUT_DIR}/profiling_pangenomes/prodigal/{name}.faa" for name in names]
+
+    def pg_strain_tables(wildcards):
+        return [f"{PG_STRAIN_DIR}/{cluster}/{name}" for cluster in pg_strain_clusters(wildcards)
+                for name in ('groups.tsv', 'strain_samples.tsv', 'strain_proportions.tsv', 'modules.tsv', 'islands.tsv')]
+
+    rule pg_strain_cluster_tables:
+        input: pg_strain_batch
+        output:
+            matrix=f"{PG_CLUSTER_DIR}/{{cluster}}/matrix.tsv",
+            families=f"{PG_CLUSTER_DIR}/{{cluster}}/families.tsv",
+            genes=f"{PG_CLUSTER_DIR}/{{cluster}}/genes.tsv"
+        wildcard_constraints: cluster="C[A-Za-z0-9_]+"
+        log: f"{OUTPUT_DIR}/profiling_pangenomes/logs/strain_tables_{{cluster}}.log"
+        threads: 1
+        resources:
+            mem_mb=lambda wildcards, input, attempt: cap_mem_mb(1024 * 2 ** (attempt - 1)),
+            runtime=lambda wildcards, input, attempt: cap_runtime(15 * 2 ** (attempt - 1))
+        localrule: True
+        shell:
+            """
+            mkdir -p $(dirname {log:q})
+            test -f {output.matrix:q} && test -f {output.families:q} && test -f {output.genes:q} > {log:q} 2>&1
+            touch {output.matrix:q} {output.families:q} {output.genes:q}
+            """
+
+    rule pg_strain_groups:
+        input:
+            matrix=f"{PG_CLUSTER_DIR}/{{cluster}}/matrix.tsv",
+            families=f"{PG_CLUSTER_DIR}/{{cluster}}/families.tsv",
+            batch=pg_strain_batch
+        output:
+            groups=f"{PG_STRAIN_DIR}/{{cluster}}/groups.tsv",
+            profiles=f"{PG_STRAIN_DIR}/{{cluster}}/group_profiles.tsv.xz",
+            distances=f"{PG_STRAIN_DIR}/{{cluster}}/distances.tsv.xz"
+        wildcard_constraints: cluster="C[A-Za-z0-9_]+"
+        log: f"{OUTPUT_DIR}/profiling_pangenomes/logs/strain_groups_{{cluster}}.log"
+        params:
+            script=f"{PACKAGE_DIR}/workflow/scripts/pg_strain_groups.py",
+            matrix=f"{PG_CLUSTER_DIR}/{{cluster}}/matrix.tsv", families=f"{PG_CLUSTER_DIR}/{{cluster}}/families.tsv",
+            distance=PG_STRAIN_DISTANCE
+        threads: 1
+        resources:
+            mem_mb=lambda wildcards, input, attempt: cap_mem_mb(max(2048, int(input.size_mb * 20)) * 2 ** (attempt - 1)),
+            runtime=lambda wildcards, input, attempt: cap_runtime(max(15, int(input.size_mb * 0.3)) * 2 ** (attempt - 1))
+        conda: f"{PACKAGE_DIR}/workflow/envs/pangenome.yaml"
+        shell:
+            """
+            mkdir -p $(dirname {output.groups:q}) $(dirname {log:q})
+            ${{CONDA_PREFIX}}/bin/python {params.script:q} --matrix {params.matrix:q} --families {params.families:q} --cluster {wildcards.cluster:q} --max-distance {params.distance} --out-groups {output.groups:q}.tmp --out-profiles {output.profiles:q}.tmp.xz --out-distances {output.distances:q}.tmp.xz > {log:q} 2>&1
+            mv {output.groups:q}.tmp {output.groups:q}
+            mv {output.profiles:q}.tmp.xz {output.profiles:q}
+            mv {output.distances:q}.tmp.xz {output.distances:q}
+            """
+
+    rule pg_gene_modules_cluster:
+        input:
+            matrix=f"{PG_CLUSTER_DIR}/{{cluster}}/matrix.tsv", families=f"{PG_CLUSTER_DIR}/{{cluster}}/families.tsv",
+            genes=f"{PG_CLUSTER_DIR}/{{cluster}}/genes.tsv", batch=pg_strain_batch, proteins=pg_strain_proteins
+        output:
+            modules=f"{PG_STRAIN_DIR}/{{cluster}}/modules.tsv", islands=f"{PG_STRAIN_DIR}/{{cluster}}/islands.tsv",
+            coords=temp(f"{PG_STRAIN_DIR}/{{cluster}}/coords.tsv")
+        wildcard_constraints: cluster="C[A-Za-z0-9_]+"
+        log: f"{OUTPUT_DIR}/profiling_pangenomes/logs/strain_modules_{{cluster}}.log"
+        params:
+            graph=f"{PACKAGE_DIR}/workflow/scripts/pg_graph.py", script=f"{PACKAGE_DIR}/workflow/scripts/pg_gene_modules.py",
+            matrix=f"{PG_CLUSTER_DIR}/{{cluster}}/matrix.tsv", families=f"{PG_CLUSTER_DIR}/{{cluster}}/families.tsv",
+            genes=f"{PG_CLUSTER_DIR}/{{cluster}}/genes.tsv", proteins=lambda wildcards: json.dumps(pg_strain_proteins(wildcards)),
+            cosence=PG_MODULE_COSENCE, adjacent=PG_MODULE_ADJACENT, size=PG_MODULE_SIZE, gap=PG_MODULE_GAP
+        threads: 1
+        resources:
+            mem_mb=lambda wildcards, input, attempt: cap_mem_mb(max(4096, int(input.size_mb * 30)) * 2 ** (attempt - 1)),
+            runtime=lambda wildcards, input, attempt: cap_runtime(max(30, int(input.size_mb * 0.5)) * 2 ** (attempt - 1))
+        conda: f"{PACKAGE_DIR}/workflow/envs/pangenome.yaml"
+        shell:
+            """
+            mkdir -p $(dirname {output.modules:q}) $(dirname {log:q})
+            ${{CONDA_PREFIX}}/bin/python -c 'import json, subprocess, sys; subprocess.run([sys.executable, sys.argv[1], "coords", "--faa", *json.loads(sys.argv[2]), "--out", sys.argv[3]], check=True)' {params.graph:q} {params.proteins:q} {output.coords:q}.tmp > {log:q} 2>&1
+            ${{CONDA_PREFIX}}/bin/python {params.script:q} --genes {params.genes:q} --matrix {params.matrix:q} --families {params.families:q} --coords {output.coords:q}.tmp --cluster {wildcards.cluster:q} --out-modules {output.modules:q}.tmp --out-islands {output.islands:q}.tmp --min-cosence {params.cosence} --min-adjacent-fraction {params.adjacent} --min-module-size {params.size} --max-gap-genes {params.gap} >> {log:q} 2>&1
+            mv {output.coords:q}.tmp {output.coords:q}
+            mv {output.modules:q}.tmp {output.modules:q}
+            mv {output.islands:q}.tmp {output.islands:q}
+            """
+
+    rule pg_strain_deconvolve:
+        input:
+            groups=f"{PG_STRAIN_DIR}/{{cluster}}/groups.tsv", profiles=f"{PG_STRAIN_DIR}/{{cluster}}/group_profiles.tsv.xz",
+            families=PG_FAMILY_FILES, species=PG_SPECIES_FILES
+        output:
+            samples=f"{PG_STRAIN_DIR}/{{cluster}}/strain_samples.tsv", proportions=f"{PG_STRAIN_DIR}/{{cluster}}/strain_proportions.tsv"
+        wildcard_constraints: cluster="C[A-Za-z0-9_]+"
+        log: f"{OUTPUT_DIR}/profiling_pangenomes/logs/strain_deconvolve_{{cluster}}.log"
+        params:
+            script=f"{PACKAGE_DIR}/workflow/scripts/pg_deconvolve.py", groups=f"{PG_STRAIN_DIR}/{{cluster}}/groups.tsv",
+            profiles=f"{PG_STRAIN_DIR}/{{cluster}}/group_profiles.tsv.xz", families=json.dumps(PG_FAMILY_FILES), species=json.dumps(PG_SPECIES_FILES),
+            depth=PG_STRAIN_DEPTH, proportion=PG_STRAIN_PROPORTION, informative=PG_STRAIN_INFORMATIVE
+        threads: 1
+        resources:
+            mem_mb=lambda wildcards, input, attempt: cap_mem_mb(max(4096, int(input.size_mb * 8)) * 2 ** (attempt - 1)),
+            runtime=lambda wildcards, input, attempt: cap_runtime(max(30, int(input.size_mb * 0.5)) * 2 ** (attempt - 1))
+        conda: f"{PACKAGE_DIR}/workflow/envs/pangenome.yaml"
+        shell:
+            """
+            mkdir -p $(dirname {output.samples:q}) $(dirname {log:q})
+            ${{CONDA_PREFIX}}/bin/python -c 'import json, pathlib, sys; pathlib.Path(sys.argv[1]).write_text("\\n".join(json.loads(sys.argv[2])) + "\\n"); pathlib.Path(sys.argv[3]).write_text("\\n".join(json.loads(sys.argv[4])) + "\\n")' {output.samples:q}.families.list {params.families:q} {output.samples:q}.species.list {params.species:q}
+            ${{CONDA_PREFIX}}/bin/python {params.script:q} --cluster {wildcards.cluster:q} --groups {params.groups:q} --profiles {params.profiles:q} --families-list {output.samples:q}.families.list --species-list {output.samples:q}.species.list --min-core-depth {params.depth} --min-proportion {params.proportion} --min-informative {params.informative} --out-samples {output.samples:q}.tmp --out-proportions {output.proportions:q}.tmp > {log:q} 2>&1
+            mv {output.samples:q}.tmp {output.samples:q}
+            mv {output.proportions:q}.tmp {output.proportions:q}
+            """
+
+    rule pg_strain_merge:
+        input: pg_strain_tables
+        output:
+            groups=f"{PG_STRAIN_DIR}/strain_groups.tsv", samples=f"{PG_STRAIN_DIR}/strain_samples.tsv",
+            proportions=f"{PG_STRAIN_DIR}/strain_proportions.tsv", modules=f"{PG_STRAIN_DIR}/gene_modules.tsv", islands=f"{PG_STRAIN_DIR}/gene_islands.tsv"
+        log: f"{OUTPUT_DIR}/profiling_pangenomes/logs/strain_merge.log"
+        params: tables=lambda wildcards: json.dumps(pg_strain_tables(wildcards))
+        threads: 1
+        resources:
+            mem_mb=lambda wildcards, input, attempt: cap_mem_mb(max(1024, int(input.size_mb * 2)) * 2 ** (attempt - 1)),
+            runtime=lambda wildcards, input, attempt: cap_runtime(max(15, int(input.size_mb * 0.1)) * 2 ** (attempt - 1))
+        localrule: True
+        conda: f"{PACKAGE_DIR}/workflow/envs/pangenome.yaml"
+        shell:
+            """
+            mkdir -p $(dirname {output.groups:q}) $(dirname {log:q})
+            ${{CONDA_PREFIX}}/bin/python -c 'import json, pathlib, sys; files=json.loads(sys.argv[1]); outs=sys.argv[2:]; exec("for i, out in enumerate(outs):\\n with open(out + \\".tmp\\", \\"w\\") as dest:\\n  header = None\\n  for path in files[i::5]:\\n   with open(path) as src:\\n    first = src.readline()\\n    if first and header is None: dest.write(first); header = first\\n    elif first and first != header: raise ValueError(\\"inconsistent table headers: \\" + path)\\n    for line in src: dest.write(line)\\n pathlib.Path(out + \\".tmp\\").replace(out)")' {params.tables:q} {output.groups:q} {output.samples:q} {output.proportions:q} {output.modules:q} {output.islands:q} > {log:q} 2>&1
+            """
+
+    rule pg_strain_cooccurrence:
+        input: proportions=f"{PG_STRAIN_DIR}/strain_proportions.tsv", samples=f"{PG_STRAIN_DIR}/strain_samples.tsv"
+        output:
+            dominance=f"{PG_STRAIN_DIR}/strain_dominance.tsv", cooccurrence=f"{PG_STRAIN_DIR}/strain_cooccurrence.tsv", mixing=f"{PG_STRAIN_DIR}/strain_mixing.tsv"
+        log: f"{OUTPUT_DIR}/profiling_pangenomes/logs/strain_cooccurrence.log"
+        params:
+            script=f"{PACKAGE_DIR}/workflow/scripts/pg_strain_cooccurrence.py", proportions=f"{PG_STRAIN_DIR}/strain_proportions.tsv",
+            samples=f"{PG_STRAIN_DIR}/strain_samples.tsv", proportion=PG_STRAIN_PROPORTION
+        threads: 1
+        resources:
+            mem_mb=lambda wildcards, input, attempt: cap_mem_mb(max(2048, int(input.size_mb * 8)) * 2 ** (attempt - 1)),
+            runtime=lambda wildcards, input, attempt: cap_runtime(max(15, int(input.size_mb * 0.5)) * 2 ** (attempt - 1))
+        conda: f"{PACKAGE_DIR}/workflow/envs/pangenome.yaml"
+        shell:
+            """
+            mkdir -p $(dirname {output.dominance:q}) $(dirname {log:q})
+            ${{CONDA_PREFIX}}/bin/python {params.script:q} --proportions {params.proportions:q} --samples {params.samples:q} --min-proportion {params.proportion} --out-dominance {output.dominance:q}.tmp --out-cooccurrence {output.cooccurrence:q}.tmp --out-mixing {output.mixing:q}.tmp > {log:q} 2>&1
+            mv {output.dominance:q}.tmp {output.dominance:q}
+            mv {output.cooccurrence:q}.tmp {output.cooccurrence:q}
+            mv {output.mixing:q}.tmp {output.mixing:q}
+            """

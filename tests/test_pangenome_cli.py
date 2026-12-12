@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from drakkar.cli_main import main
-from drakkar.cli_parser import PANGENOME_DEFAULTS, PANGENOME_PROFILE_DEFAULTS, build_parser
+from drakkar.cli_parser import PANGENOME_DEFAULTS, PANGENOME_PROFILE_DEFAULTS, PANGENOME_STRAIN_DEFAULTS, build_parser
 from drakkar import cli as cli_module
 
 
@@ -72,6 +72,78 @@ class PangenomeCliTests(unittest.TestCase):
                         main()
             with patch.object(sys, "argv", ["drakkar", command, "--skip-derep", "-t", "pangenomes"]), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 main()
+
+    def test_strain_defaults_overrides_and_boolean_pair(self):
+        for command in ("profiling", "complete"):
+            with self.subTest(command=command):
+                args = build_parser().parse_args([command])
+                for name, value in PANGENOME_STRAIN_DEFAULTS.items():
+                    self.assertEqual(getattr(args, "pangenome_" + name), value)
+                args = build_parser().parse_args([
+                    command, "--pangenome-strains", "--pangenome-strain-distance", "0.2",
+                    "--pangenome-strain-min-core-depth", "0", "--pangenome-strain-min-proportion", "0.5",
+                    "--pangenome-strain-min-informative", "5",
+                ])
+                self.assertEqual(
+                    [getattr(args, "pangenome_" + name) for name in PANGENOME_STRAIN_DEFAULTS],
+                    [True, 0.2, 0.0, 0.5, 5],
+                )
+                self.assertFalse(build_parser().parse_args([command, "--pangenome-strains", "--no-pangenome-strains"]).pangenome_strains)
+                self.assertTrue(build_parser().parse_args([command, "--no-pangenome-strains", "--pangenome-strains"]).pangenome_strains)
+
+    def test_strain_invalid_values_and_profile_requirement(self):
+        invalid = {
+            "strain-distance": ("0", "1", "-0.1", "nan", "inf", "-inf"),
+            "strain-min-core-depth": ("-1", "nan", "inf", "-inf"),
+            "strain-min-proportion": ("0", "0.51", "-0.1", "nan", "inf", "-inf"),
+            "strain-min-informative": ("4", "-1", "nan", "inf"),
+        }
+        for command in ("profiling", "complete"):
+            for name, values in invalid.items():
+                for value in values:
+                    with self.subTest(command=command, name=name, value=value), patch.object(sys, "argv", ["drakkar", command, "--pangenome-" + name + "=" + value]), contextlib.redirect_stderr(io.StringIO()) as error, self.assertRaises(SystemExit):
+                        main()
+                    self.assertIn(name, error.getvalue())
+            with self.subTest(command=command), patch.object(sys, "argv", ["drakkar", command, "-t", "pangenomes", "--pangenome-strains"]), contextlib.redirect_stderr(io.StringIO()) as error, self.assertRaises(SystemExit):
+                main()
+            self.assertIn("--pangenome-strains requires --pangenome-profile", error.getvalue())
+
+    def test_strain_warnings_and_launcher_config(self):
+        cases = (
+            ("pangenomes", [], None, False),
+            ("pangenomes", ["--pangenome-strain-distance", "0.2"], "ignored unless --pangenome-strains is set", False),
+            ("pangenomes", ["--pangenome-profile", "--pangenome-strains"], None, True),
+            ("pangenomes", ["--pangenome-profile", "--pangenome-strains", "--pangenome-strain-distance", "0.2", "--pangenome-strain-min-core-depth", "0", "--pangenome-strain-min-proportion", "0.5", "--pangenome-strain-min-informative", "5"], None, True),
+            ("pangenomes", ["--pangenome-profile", "--pangenome-strains", "--no-pangenome-strains"], None, False),
+            ("genomes", ["--pangenome-strains"], "ignored unless pangenomes is included in --type", False),
+        )
+        for command in ("profiling", "complete"):
+            for kind, options, expected_warning, enabled in cases:
+                captured = {}
+                def stop():
+                    captured.update(inspect.currentframe().f_back.f_locals["pangenome_options"])
+                    raise RuntimeError
+                with self.subTest(command=command, kind=kind, options=options), patch.object(sys, "argv", ["drakkar", command, "-t", kind, *options]), patch("drakkar.cli_main.display_drakkar", new=stop), patch("drakkar.cli_main.print") as output, self.assertRaises(RuntimeError):
+                    main()
+                if expected_warning:
+                    self.assertTrue(any(expected_warning in call.args[0] for call in output.call_args_list))
+                else:
+                    output.assert_not_called()
+                with patch.object(cli_module, "config_vars", {"SNAKEMAKE_MODULE": "snakemake"}), patch.object(cli_module, "run_subprocess_with_logging") as run:
+                    cli_module.run_snakemake_profiling(command, "project", kind, "/tmp/output", "/tmp/envs", "local", False, 0.98, False, None, pangenome_options=captured)
+                    cmd = run.call_args.args[0][2]
+                    self.assertEqual("PANGENOME_STRAINS=True" in cmd, enabled)
+                    for name in PANGENOME_STRAIN_DEFAULTS:
+                        self.assertEqual("PANGENOME_" + name.upper() in cmd, enabled)
+                    if enabled:
+                        for name in PANGENOME_STRAIN_DEFAULTS:
+                            self.assertIn("PANGENOME_" + name.upper() + "=" + str(captured["PANGENOME_" + name.upper()]), cmd)
+                    else:
+                        old_options = {"PANGENOME_" + name.upper(): value for name, value in PANGENOME_DEFAULTS.items()}
+                        if "--pangenome-profile" in options:
+                            old_options.update({"PANGENOME_" + name.upper(): getattr(build_parser().parse_args([command, *options]), "pangenome_" + name) for name in PANGENOME_PROFILE_DEFAULTS})
+                        cli_module.run_snakemake_profiling(command, "project", kind, "/tmp/output", "/tmp/envs", "local", False, 0.98, False, None, pangenome_options=old_options)
+                        self.assertEqual(cmd, run.call_args.args[0][2])
 
     def test_profile_warnings_and_config(self):
         for command in ("profiling", "complete"):

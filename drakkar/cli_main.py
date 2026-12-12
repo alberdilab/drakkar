@@ -12,7 +12,7 @@ from drakkar.cli_context import (
     WORKFLOW_RUN_COMMANDS,
     config_vars,
 )
-from drakkar.cli_parser import PANGENOME_ANNOTATION_SOURCES, PANGENOME_DEFAULTS, PANGENOME_PROFILE_DEFAULTS, build_parser
+from drakkar.cli_parser import PANGENOME_ANNOTATION_SOURCES, PANGENOME_DEFAULTS, PANGENOME_PROFILE_DEFAULTS, PANGENOME_STRAIN_DEFAULTS, build_parser
 from drakkar.cli_validation import (
     build_slurm_resource_overrides,
     build_snakemake_flags,
@@ -114,6 +114,19 @@ def main():
             parser.error("pangenome core-min-frequency must be in (0, 1]")
         if not 0 <= profile["min_short_breadth"] <= 1:
             parser.error("pangenome min-short-breadth must be in [0, 1]")
+        strain = {name: getattr(args, "pangenome_" + name) for name in PANGENOME_STRAIN_DEFAULTS}
+        if not 0 < strain["strain_distance"] < 1:
+            parser.error("pangenome strain-distance must be in (0, 1)")
+        if not 0 <= strain["strain_min_core_depth"] < float("inf"):
+            parser.error("pangenome strain-min-core-depth must be finite and at least 0")
+        if not 0 < strain["strain_min_proportion"] <= 0.5:
+            parser.error("pangenome strain-min-proportion must be in (0, 0.5]")
+        if strain["strain_min_informative"] < 5:
+            parser.error("pangenome strain-min-informative must be at least 5")
+        if strain["strains"] and "pangenomes" in args.type.split(",") and not profile["profile"]:
+            parser.error("--pangenome-strains requires --pangenome-profile")
+        if not strain["strains"] and any(strain[name] != default for name, default in PANGENOME_STRAIN_DEFAULTS.items() if name != "strains"):
+            print("WARNING: pangenome strain options are ignored unless --pangenome-strains is set")
         if not profile["profile"] and any(profile[name] != default for name, default in PANGENOME_PROFILE_DEFAULTS.items() if name != "profile"):
             print("WARNING: pangenome profile options are ignored unless --pangenome-profile is set")
         if getattr(args, "skip_derep", False) and "pangenomes" in args.type.split(","):
@@ -123,11 +136,13 @@ def main():
         if invalid:
             parser.error("--pangenome-annotate contains unsupported sources: " + ", ".join(invalid) + "; supported sources: " + ", ".join(PANGENOME_ANNOTATION_SOURCES))
         args.pangenome_annotate = ",".join(sources)
-        if "pangenomes" not in args.type.split(",") and (values != PANGENOME_DEFAULTS or sources or profile["profile"]):
+        if "pangenomes" not in args.type.split(",") and (values != PANGENOME_DEFAULTS or sources or profile["profile"] or strain != PANGENOME_STRAIN_DEFAULTS):
             print("WARNING: pangenome options are ignored unless pangenomes is included in --type")
         pangenome_options = {"PANGENOME_" + name.upper(): value for name, value in values.items()}
         if profile["profile"] and "pangenomes" in args.type.split(","):
             pangenome_options.update({"PANGENOME_" + name.upper(): value for name, value in profile.items()})
+        if strain["strains"] and "pangenomes" in args.type.split(","):
+            pangenome_options.update({"PANGENOME_" + name.upper(): value for name, value in strain.items()})
         if sources and "pangenomes" in args.type.split(","):
             pangenome_options["PANGENOME_ANNOTATE"] = args.pangenome_annotate
             if getattr(args, "annotation_evalue", None) is not None:

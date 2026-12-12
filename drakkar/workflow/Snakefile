@@ -359,6 +359,10 @@ if WORKFLOW == "profiling":
 
     PG_PROFILE = "pangenomes" in PROFILING_TYPE and str(config.get("PANGENOME_PROFILE", False)).strip().lower() in ("true", "1", "yes", "on")
 
+    PG_STRAINS = "pangenomes" in PROFILING_TYPE and str(config.get("PANGENOME_STRAINS", False)).strip().lower() in ("true", "1", "yes", "on")
+    if PG_STRAINS and not PG_PROFILE:
+        raise ValueError("PANGENOME_STRAINS requires PANGENOME_PROFILE")
+
     rule all:
         input:
             *([f"{OUTPUT_DIR}/profiling_genomes/final/counts.tsv"] if "genomes" in PROFILING_TYPE else []),
@@ -369,7 +373,8 @@ if WORKFLOW == "profiling":
             *([f"{OUTPUT_DIR}/profiling_genomes/singlem/microbial_fraction.tsv"] if ("genomes" in PROFILING_TYPE and FRACTION) else []),
             *([f"{OUTPUT_DIR}/profiling_pangenomes/final/{name}" for name in ("families.tsv.xz", "summary.tsv", "genes.tsv.xz")] if "pangenomes" in PROFILING_TYPE else []),
             *([f"{OUTPUT_DIR}/profiling_pangenomes/final/{name}" for name in ("family_annotations.tsv.xz", "family_functions.tsv.xz", "feature_by_class.tsv")] if "pangenomes" in PROFILING_TYPE and str(config.get("PANGENOME_ANNOTATE", "")).strip() else []),
-            *([f"{OUTPUT_DIR}/profiling_pangenomes/final/profile_species.tsv", f"{OUTPUT_DIR}/profiling_pangenomes/final/profile_matrices.done", f"{OUTPUT_DIR}/profiling_pangenomes.tsv"] if PG_PROFILE else [])
+            *([f"{OUTPUT_DIR}/profiling_pangenomes/final/profile_species.tsv", f"{OUTPUT_DIR}/profiling_pangenomes/final/profile_matrices.done", f"{OUTPUT_DIR}/profiling_pangenomes.tsv"] if PG_PROFILE else []),
+            *([f"{OUTPUT_DIR}/profiling_pangenomes/final/strains/{name}" for name in ("strain_groups.tsv", "strain_samples.tsv", "strain_proportions.tsv", "strain_dominance.tsv", "strain_cooccurrence.tsv", "strain_mixing.tsv", "gene_modules.tsv", "gene_islands.tsv")] if PG_PROFILE and PG_STRAINS else [])
 
     if "genomes" in PROFILING_TYPE or "pangenomes" in PROFILING_TYPE:
         include: "rules/profiling_genomes.smk"
