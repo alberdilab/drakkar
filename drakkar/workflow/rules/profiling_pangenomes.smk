@@ -773,6 +773,9 @@ if PG_STRAINS:
     PG_STRAIN_DEPTH = float(config.get("PANGENOME_STRAIN_MIN_CORE_DEPTH", 10.0))
     PG_STRAIN_PROPORTION = float(config.get("PANGENOME_STRAIN_MIN_PROPORTION", 0.05))
     PG_STRAIN_INFORMATIVE = int(config.get("PANGENOME_STRAIN_MIN_INFORMATIVE", 50))
+    PG_STRAIN_R_SQUARED = float(config.get("PANGENOME_STRAIN_MIN_R_SQUARED", 0.25))
+    PG_STRAIN_MIN_SUM = float(config.get("PANGENOME_STRAIN_MIN_SUM_WEIGHTS", 0.5))
+    PG_STRAIN_MAX_SUM = float(config.get("PANGENOME_STRAIN_MAX_SUM_WEIGHTS", 2.0))
     PG_MODULE_COSENCE = float(config.get("PANGENOME_MODULE_MIN_COSENCE", 0.9))
     PG_MODULE_ADJACENT = float(config.get("PANGENOME_MODULE_MIN_ADJACENT_FRACTION", 0.7))
     PG_MODULE_SIZE = int(config.get("PANGENOME_MODULE_MIN_SIZE", 3))
@@ -782,6 +785,9 @@ if PG_STRAINS:
         ("PANGENOME_STRAIN_MIN_CORE_DEPTH", PG_STRAIN_DEPTH, PG_STRAIN_DEPTH >= 0),
         ("PANGENOME_STRAIN_MIN_PROPORTION", PG_STRAIN_PROPORTION, 0 < PG_STRAIN_PROPORTION <= 0.5),
         ("PANGENOME_STRAIN_MIN_INFORMATIVE", PG_STRAIN_INFORMATIVE, PG_STRAIN_INFORMATIVE >= 5),
+        ("PANGENOME_STRAIN_MIN_R_SQUARED", PG_STRAIN_R_SQUARED, -1 <= PG_STRAIN_R_SQUARED < 1),
+        ("PANGENOME_STRAIN_MIN_SUM_WEIGHTS", PG_STRAIN_MIN_SUM, PG_STRAIN_MIN_SUM > 0),
+        ("PANGENOME_STRAIN_MAX_SUM_WEIGHTS", PG_STRAIN_MAX_SUM, PG_STRAIN_MAX_SUM > PG_STRAIN_MIN_SUM),
         ("PANGENOME_MODULE_MIN_COSENCE", PG_MODULE_COSENCE, 0 <= PG_MODULE_COSENCE <= 1),
         ("PANGENOME_MODULE_MIN_ADJACENT_FRACTION", PG_MODULE_ADJACENT, 0 <= PG_MODULE_ADJACENT <= 1),
         ("PANGENOME_MODULE_MIN_SIZE", PG_MODULE_SIZE, PG_MODULE_SIZE >= 1),
@@ -902,7 +908,8 @@ if PG_STRAINS:
         params:
             script=f"{PACKAGE_DIR}/workflow/scripts/pg_deconvolve.py", groups=f"{PG_STRAIN_DIR}/{{cluster}}/groups.tsv",
             profiles=f"{PG_STRAIN_DIR}/{{cluster}}/group_profiles.tsv.xz", families=json.dumps(PG_FAMILY_FILES), species=json.dumps(PG_SPECIES_FILES),
-            depth=PG_STRAIN_DEPTH, proportion=PG_STRAIN_PROPORTION, informative=PG_STRAIN_INFORMATIVE
+            depth=PG_STRAIN_DEPTH, proportion=PG_STRAIN_PROPORTION, informative=PG_STRAIN_INFORMATIVE,
+            r_squared=PG_STRAIN_R_SQUARED, min_sum=PG_STRAIN_MIN_SUM, max_sum=PG_STRAIN_MAX_SUM
         threads: 1
         resources:
             mem_mb=lambda wildcards, input, attempt: cap_mem_mb(max(4096, int(input.size_mb * 8)) * 2 ** (attempt - 1)),
@@ -912,7 +919,7 @@ if PG_STRAINS:
             """
             mkdir -p $(dirname {output.samples:q}) $(dirname {log:q})
             ${{CONDA_PREFIX}}/bin/python -c 'import json, pathlib, sys; pathlib.Path(sys.argv[1]).write_text("\\n".join(json.loads(sys.argv[2])) + "\\n"); pathlib.Path(sys.argv[3]).write_text("\\n".join(json.loads(sys.argv[4])) + "\\n")' {output.samples:q}.families.list {params.families:q} {output.samples:q}.species.list {params.species:q}
-            ${{CONDA_PREFIX}}/bin/python {params.script:q} --cluster {wildcards.cluster:q} --groups {params.groups:q} --profiles {params.profiles:q} --families-list {output.samples:q}.families.list --species-list {output.samples:q}.species.list --min-core-depth {params.depth} --min-proportion {params.proportion} --min-informative {params.informative} --out-samples {output.samples:q}.tmp --out-proportions {output.proportions:q}.tmp > {log:q} 2>&1
+            ${{CONDA_PREFIX}}/bin/python {params.script:q} --cluster {wildcards.cluster:q} --groups {params.groups:q} --profiles {params.profiles:q} --families-list {output.samples:q}.families.list --species-list {output.samples:q}.species.list --min-core-depth {params.depth} --min-proportion {params.proportion} --min-informative {params.informative} --min-r-squared {params.r_squared} --min-sum-weights {params.min_sum} --max-sum-weights {params.max_sum} --out-samples {output.samples:q}.tmp --out-proportions {output.proportions:q}.tmp > {log:q} 2>&1
             mv {output.samples:q}.tmp {output.samples:q}
             mv {output.proportions:q}.tmp {output.proportions:q}
             """

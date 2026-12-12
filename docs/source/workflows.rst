@@ -352,6 +352,8 @@ For each species cluster the workflow:
 6. Optionally maps the metagenomic reads to the pangenome genes
    (``--pangenome-profile``) to report per-sample family presence and copy
    number.
+7. Optionally adds the experimental strain layer (``--pangenome-strains``; see
+   :ref:`pangenomes-strains`).
 
 Clusters with fewer genomes than ``--pangenome-min-genomes`` are not built. They
 only appear in ``final/summary.tsv`` with ``status`` set to
@@ -368,6 +370,8 @@ ignored, with a warning, unless ``pangenomes`` is part of ``-t/--type``; the
 read-profiling options are also ignored, with a warning, unless
 ``--pangenome-profile`` is set. Options that are on by default are switched off
 with ``--no-pangenome-<name>``, for example ``--no-pangenome-split-paralogs``.
+The strain options are ignored, with a warning, unless ``--pangenome-strains``
+is set.
 
 .. list-table::
    :header-rows: 1
@@ -453,12 +457,33 @@ with ``--no-pangenome-<name>``, for example ``--no-pangenome-split-paralogs``.
    * - ``--pangenome-min-short-breadth``
      - ``0.75``
      - Minimum breadth of a short family to be present.
+   * - ``--pangenome-strains``
+     - off
+     - Experimental. Add strain groups, per-sample strain proportions,
+       co-occurrence tables and gene modules. Requires
+       ``--pangenome-profile`` (see :ref:`pangenomes-strains`).
+   * - ``--pangenome-strain-distance``
+     - ``0.10``
+     - Largest gene-content distance (fraction of genes not shared), in (0, 1),
+       at which reference genomes are merged into one strain group.
+   * - ``--pangenome-strain-min-core-depth``
+     - ``10``
+     - Minimum species core depth in a sample for it to be deconvolved
+       (at least 0).
+   * - ``--pangenome-strain-min-proportion``
+     - ``0.05``
+     - Smallest reported strain-group proportion; also the threshold at which a
+       group counts as present in the co-occurrence tables, in (0, 0.5].
+   * - ``--pangenome-strain-min-informative``
+     - ``50``
+     - Minimum number of informative variable families in a sample (at least
+       5).
 
 The family and classification options apply to every cluster. Breadths and
 fractions must lie in [0, 1]. The thresholds must satisfy
 ``core > softcore > shell > 0`` and ``core <= 1``.
 
-Three further settings have no command-line flag. Add them to the installed
+Further settings have no command-line flag. Three of them are general. Add them to the installed
 ``config.yaml`` (see ``drakkar config --edit``):
 
 - ``PANGENOME_ANNOTATE_CHUNKS``: number of chunks the representatives are split
@@ -473,6 +498,22 @@ Three further settings have no command-line flag. Add them to the installed
 
 ``PANGENOME_MIN_HOMOLOGY`` (default: ``0.3``) is a fourth config-only setting:
 the minimum protein homology that a fragment merge must show.
+
+The strain layer has further config-only thresholds, used only with
+``--pangenome-strains``:
+
+- ``PANGENOME_STRAIN_MIN_R_SQUARED`` (default: ``0.25``),
+  ``PANGENOME_STRAIN_MIN_SUM_WEIGHTS`` (``0.5``) and
+  ``PANGENOME_STRAIN_MAX_SUM_WEIGHTS`` (``2.0``): a sample whose fit has an
+  R-squared below the first, or a ``sum_weights`` outside the other two, gets the
+  status ``poor_fit``.
+- ``PANGENOME_MODULE_MIN_COSENCE`` (``0.9``): minimum overlap (Jaccard index) of
+  the sets of genomes carrying two families for them to be linked in a module.
+- ``PANGENOME_MODULE_MIN_ADJACENT_FRACTION`` (``0.7``): minimum fraction of the
+  genomes carrying both families in which they are close on the same contig.
+- ``PANGENOME_MODULE_MIN_SIZE`` (``3``): minimum number of families in a module.
+- ``PANGENOME_MODULE_MAX_GAP_GENES`` (``2``): maximum number of genes between
+  two families for them to count as adjacent.
 
 Pangenome outputs
 ~~~~~~~~~~~~~~~~~
@@ -578,6 +619,89 @@ has a copy number of at least ``--pangenome-min-copy-number`` and a breadth of
 at least ``--pangenome-min-breadth``. Short families are judged by breadth alone
 (at least ``--pangenome-min-short-breadth``).
 
+.. _pangenomes-strains:
+
+Strain layer (experimental)
+...........................
+
+.. warning::
+
+   All the strain-layer outputs are experimental. The method has been checked
+   only on simulated mixtures with known proportions (the worst proportion error
+   was 4.5% at a noise level of 0.05) and in the first tests on real data. It
+   has not been validated against ground truth beyond that. Treat the results as
+   exploratory.
+
+``--pangenome-strains`` (with ``--pangenome-profile``) adds, for every species
+cluster, four steps on top of the read profiling:
+
+1. **Strain groups.** The reference genomes of the cluster are grouped by
+   average-linkage clustering (UPGMA) on their full gene-content distance, the
+   fraction of the families carried by either genome that they do not share.
+   Genomes closer than ``--pangenome-strain-distance`` (default ``0.10``) fall
+   in the same group. MAG incompleteness can add about 0.05 to the distance
+   within a true strain, so the default is not a strict identity cutoff.
+2. **Strain proportions per sample.** In each sample the species' variable
+   families (those absent from at least one genome) are modelled as a mixture:
+   the copy number of a family is the fraction of the community that carries it.
+   Non-negative least squares gives one weight per strain group, and the
+   proportions are the weights rescaled to sum to 1.
+3. **Dominance, co-occurrence and mixing.** Across the samples that fit well,
+   which groups are present and dominant, which pairs of groups occur together
+   or exclude each other, and how mixed the samples are.
+4. **Gene modules and genomic islands.** Variable families that are carried by
+   the same genomes and sit next to each other on the contigs are joined into
+   modules, and each module is summarised as an island.
+
+Samples are deconvolved only where the species is detected, its core depth is at
+least ``--pangenome-strain-min-core-depth`` and there are at least
+``--pangenome-strain-min-informative`` informative variable families. Each
+sample gets one ``status``: ``not_detected``, ``low_depth``,
+``too_few_informative``, ``single_group`` (the cluster has one strain group, so
+there is nothing to apportion), ``poor_fit`` or ``ok``.
+
+The tables are written under ``profiling_pangenomes/final/strains/``:
+
+- ``strain_groups.tsv``: one row per genome with the columns ``genome``,
+  ``cluster``, ``group``, ``group_size``, ``max_within_distance``,
+  ``min_between_distance`` (the distance to the nearest other group; small
+  values mean the groups are hard to tell apart in a mixture) and ``status``
+  (``ok``, ``single_group`` or ``few_variable_families``).
+- ``strain_samples.tsv``: one row per species cluster and sample with the
+  columns ``sample``, ``cluster``, ``status``, ``core_depth``,
+  ``n_informative`` (variable families used in the fit), ``sum_weights`` (the
+  sum of the fitted weights before rescaling), ``residual``, ``r_squared``,
+  ``n_groups_present``, ``dominant_group``, ``dominant_proportion`` and
+  ``effective_strains`` (the effective number of strains in the sample).
+- ``strain_proportions.tsv``: one row per sample and strain group with the
+  columns ``sample``, ``cluster``, ``group``, ``proportion``, ``weight`` and
+  ``identifiability``. Only ``ok`` samples have proportions.
+- ``strain_dominance.tsv``: one row per cluster and group with ``cluster``,
+  ``group``, ``n_samples_ok``, ``n_present``, ``prevalence``, ``n_dominant``,
+  ``mean_proportion_when_present``, ``max_proportion`` and ``identifiability``.
+- ``strain_cooccurrence.tsv``: one row per pair of groups with ``cluster``,
+  ``group_a``, ``group_b``, the 2x2 counts ``n_both``, ``n_a_only``,
+  ``n_b_only`` and ``n_neither``, ``expected_both``, ``odds_ratio``,
+  ``p_value`` (two-sided Fisher exact test on presence), ``q_value``
+  (Benjamini-Hochberg correction per cluster), ``relationship`` and
+  ``spearman_proportion`` (Spearman correlation of the proportions). A group is
+  present in a sample when its proportion reaches
+  ``--pangenome-strain-min-proportion``; groups present in fewer than 3 samples
+  are not tested.
+- ``strain_mixing.tsv``: one row per cluster with ``cluster``, ``n_ok_samples``,
+  ``n_single_strain``, ``n_mixed``, ``fraction_mixed``,
+  ``median_effective_strains`` and ``median_residual``.
+- ``gene_modules.tsv``: one row per family in a module with ``cluster``,
+  ``module``, ``family``, ``class``, ``n_genomes`` and ``module_size``.
+- ``gene_islands.tsv``: one row per module with ``cluster``, ``module``,
+  ``n_families``, ``n_genomes_carrying``, ``mean_span_genes``,
+  ``mean_length_nt``, ``n_contigs_split``, ``prevalence`` and ``class_mix``.
+
+Each cluster also has ``<cluster>/groups.tsv``, ``strain_samples.tsv``,
+``strain_proportions.tsv``, ``modules.tsv`` and ``islands.tsv`` (the cluster's
+rows of the tables above), plus ``group_profiles.tsv.xz`` (the family profile of
+each group) and ``distances.tsv.xz`` (the genome-by-genome distance matrix).
+
 .. _pangenomes-classes:
 
 Family classes
@@ -647,6 +771,36 @@ How to read the results
   calls differed, always in the direction of calling slightly more families
   present. Use ``all`` when accuracy for low-abundance species matters more
   than time.
+
+- **Strain layer: interpret with care.** These notes come from the first tests
+  on real data, not from guarantees.
+
+  - The groups use the full gene-content distance. In real species most genomes
+    are distinct strains (typical pairwise distances of 0.35 to 0.5), and
+    near-clonal pairs below about 0.1 are rare. Groups are therefore often single
+    genomes, and with only 5 or 6 reference genomes the proportions mostly answer
+    which reference genomes a sample is closest to, not how many strains it
+    contains.
+  - The deconvolution works best in samples with a clear dominant strain. A good
+    fit had an ``r_squared`` of about 0.5, with the dominant genome carrying 85
+    to 92% of the sample's variable families.
+  - ``sum_weights`` near 1 means that the reference strains cover the community.
+    On real data it was often above 1 (1.1 to 1.4) even for good fits, because
+    incomplete or different references need extra weight. A deviation in either
+    direction signals an imperfect fit, and ``poor_fit`` flags the extremes
+    (``r_squared`` below 0.25 or ``sum_weights`` outside 0.5 to 2.0 by default).
+  - ``poor_fit`` samples are reported with their diagnostics but without
+    proportions, and the co-occurrence tables ignore them. Samples below
+    ``--pangenome-strain-min-core-depth`` (default 10x) are not deconvolved.
+  - Proportions are compositional (they sum to 1), so negative correlations are
+    partly built in. The Fisher test on presence is the primary co-occurrence
+    statistic. Co-occurrence needs many samples: it has low power with few, and
+    groups present in fewer than 3 samples are not tested.
+  - Modules are built from the variable families, which at small genome numbers
+    include families of the core class that are found in all but a few genomes.
+    The biggest modules were typically private mobile-element islands (phage,
+    conjugative transfer, restriction-modification and defence systems) carried
+    by a single genome.
 
 Annotating
 ^^^^^^^^^^

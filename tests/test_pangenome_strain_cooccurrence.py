@@ -106,6 +106,17 @@ class StrainCooccurrenceTest(unittest.TestCase):
         self.assertAlmostEqual(mixing.iloc[0]['median_residual'], .2)
         self.assertIn('Skipped 0 group pairs', stderr)
 
+    def test_poor_fit_ignored_by_cli(self):
+        proportions, samples = self.planted_data()
+        baseline = self.run_script(proportions, samples)
+        samples.loc[len(samples)] = sample_row('poor', status='poor_fit', dominant='A', effective=10)
+        proportions = pd.concat([proportions, pd.DataFrame(
+            proportion_rows('poor', dict(A=1., B=0., C=0., D=0., E=0.)),
+            columns=PROPORTION_COLUMNS)], ignore_index=True)
+        actual = self.run_script(proportions, samples)
+        for expected, observed in zip(baseline[:3], actual[:3]):
+            pd.testing.assert_frame_equal(expected, observed)
+
     def test_fisher_and_bh_against_brute_force(self):
         proportions, samples = [], []
         for i in range(10):

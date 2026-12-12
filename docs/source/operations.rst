@@ -879,6 +879,14 @@ Operational notes for ``drakkar profiling -t pangenomes`` (see
   ``--pangenome-identity``, leaves completed steps untouched. Move aside the
   outputs you want regenerated under ``profiling_pangenomes/`` (the whole folder
   to rebuild every pangenome) or use a new output directory.
+- **Strain layer (experimental).** The strain steps are light: a species with 5
+  or 6 genomes takes seconds on the login node, the strain groups of a
+  206-genome species about 1 second and its gene modules a few seconds. The
+  deconvolution reads the profile tables of all samples, so its memory grows
+  with the number of samples times the number of families. The rerun caveat
+  above applies to the per-cluster outputs in
+  ``profiling_pangenomes/final/strains/<cluster>/``: move them aside to
+  regenerate them after changing a strain option.
 - **Annotation databases.** ``--pangenome-annotate`` needs the databases of the
   chosen sources: KEGG for ``kegg``, Pfam for ``pfam`` and dbCAN (CAZy) for
   ``cazy``. They are checked before the workflow is launched, like the databases

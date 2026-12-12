@@ -3,11 +3,19 @@
 
 Each group column is its mean family copy number (equal to its carrier fraction
 for single-copy families). Fit nonnegative group weights by unweighted least
-squares on variable, non-short families with finite sample copy numbers. Report
-residual measures how well the reference strains explain the VARIABLE gene
-content used in the fit. sum_weights should be near one and measures reference
-coverage of the community: core families have copy number near one for any
-strain, so a low sum_weights flags unseen strain content.
+squares on variable, non-short families with finite sample copy numbers. The
+residual measures unexplained variable gene content relative to sample content.
+A sum_weights near 1 suggests reference strains cover the community; below 1
+can indicate reference content missing in the sample, while above 1 can indicate
+sample variable content no single reference carries (e.g. incomplete or
+different references). Deviations in either direction indicate an imperfect fit;
+poor_fit flags extreme values or low R-squared. With 5-6 reference genomes,
+each genome is its own strain group and proportions answer which reference
+genomes the sample is closest to.
+
+Statuses in precedence order: not_detected, low_depth, too_few_informative,
+single_group, poor_fit, ok. A single group has no variable families and is
+reported as single_group. Only ok samples feed pg_strain_cooccurrence.py.
 """
 import argparse
 import sys
@@ -213,10 +221,14 @@ def _read_inputs(cluster, family_files, species_files):
 
 def deconvolve(cluster, groups_file, profiles_file, family_files, species_files,
                min_core_depth=10, min_proportion=0.05, min_informative=50,
-               max_iter=500):
+               max_iter=500, min_r_squared=0.25, min_sum_weights=0.5,
+               max_sum_weights=2.0):
     """Return sample diagnostics and per-group proportions for one cluster."""
     if min_core_depth < 0 or not 0 <= min_proportion < 1 or min_informative < 0 or max_iter < 1:
         raise ValueError('Invalid depth, proportion, informative count, or iteration limit')
+    if (not np.isfinite([min_r_squared, min_sum_weights, max_sum_weights]).all() or
+            not -1 <= min_r_squared < 1 or not 0 < min_sum_weights < max_sum_weights):
+        raise ValueError('Invalid fit-quality thresholds')
     names, identifiability, reference, matrix = _load_reference(cluster, groups_file, profiles_file)
     samples, species, families = _read_inputs(cluster, family_files, species_files)
     lookup = pd.Index(reference)
@@ -239,8 +251,8 @@ def deconvolve(cluster, groups_file, profiles_file, family_files, species_files,
         count = int(informative.sum())
         status = ('not_detected' if not detected or not np.isfinite(core_depth) else
                   'low_depth' if core_depth < min_core_depth else
-                  'single_group' if len(names) == 1 else
-                  'too_few_informative' if count < min_informative else 'ok')
+                  'too_few_informative' if len(names) > 1 and count < min_informative else
+                  'single_group' if len(names) == 1 else 'ok')
         row = dict(sample=sample, cluster=cluster, status=status, core_depth=core_depth,
                    n_informative=count, sum_weights=np.nan, residual=np.nan,
                    r_squared=np.nan, n_groups_present=0, dominant_group='',
@@ -254,19 +266,25 @@ def deconvolve(cluster, groups_file, profiles_file, family_files, species_files,
             sse = float(np.sum((actual - prediction) ** 2))
             norm2 = float(actual @ actual)
             sst = float(np.sum((actual - actual.mean()) ** 2)) if len(actual) else 0.0
-            positive = proportions > 0
-            dominant = int(np.argmax(proportions)) if total else None
+            r_squared = 1 - sse / sst if sst else np.nan
             row.update(sum_weights=total,
                        residual=np.sqrt(sse / norm2) if norm2 else 0.0,
-                       r_squared=1 - sse / sst if sst else np.nan,
-                       n_groups_present=int(positive.sum()),
-                       dominant_group=names[dominant] if dominant is not None else '',
-                       dominant_proportion=float(proportions[dominant]) if dominant is not None else 0.0,
-                       effective_strains=float(np.exp(-np.sum(proportions[positive] * np.log(proportions[positive])))) if total else 0.0)
-            group_rows.extend(dict(sample=sample, cluster=cluster, group=name,
-                                   proportion=float(proportions[i]), weight=float(weights[i]),
-                                   identifiability=float(identifiability[name]))
-                              for i, name in enumerate(names))
+                       r_squared=r_squared)
+            if (not np.isfinite(r_squared) or r_squared < min_r_squared or
+                    total < min_sum_weights or total > max_sum_weights):
+                row.update(status='poor_fit', n_groups_present=np.nan, dominant_group='',
+                           dominant_proportion=np.nan, effective_strains=np.nan)
+            else:
+                positive = proportions > 0
+                dominant = int(np.argmax(proportions))
+                row.update(n_groups_present=int(positive.sum()),
+                           dominant_group=names[dominant],
+                           dominant_proportion=float(proportions[dominant]),
+                           effective_strains=float(np.exp(-np.sum(proportions[positive] * np.log(proportions[positive])))))
+                group_rows.extend(dict(sample=sample, cluster=cluster, group=name,
+                                       proportion=float(proportions[i]), weight=float(weights[i]),
+                                       identifiability=float(identifiability[name]))
+                                  for i, name in enumerate(names))
         sample_rows.append(row)
     return pd.DataFrame(sample_rows, columns=SAMPLE_COLUMNS), pd.DataFrame(group_rows, columns=PROPORTION_COLUMNS)
 
@@ -283,6 +301,9 @@ def main():
     parser.add_argument('--min-proportion', type=float, default=0.05)
     parser.add_argument('--min-informative', type=int, default=50)
     parser.add_argument('--max-iter', type=int, default=500)
+    parser.add_argument('--min-r-squared', type=float, default=0.25, help='Minimum R-squared for a trustworthy fit')
+    parser.add_argument('--min-sum-weights', type=float, default=0.5, help='Minimum sum of reference weights')
+    parser.add_argument('--max-sum-weights', type=float, default=2.0, help='Maximum sum of reference weights')
     args = parser.parse_args()
     for name in ('families', 'species'):
         list_file = getattr(args, name + '_list')
@@ -293,7 +314,8 @@ def main():
             setattr(args, name, paths)
     sample_rows, group_rows = deconvolve(args.cluster, args.groups, args.profiles,
                                          args.families, args.species, args.min_core_depth,
-                                         args.min_proportion, args.min_informative, args.max_iter)
+                                         args.min_proportion, args.min_informative, args.max_iter,
+                                         args.min_r_squared, args.min_sum_weights, args.max_sum_weights)
     for path, table in ((args.out_samples, sample_rows), (args.out_proportions, group_rows)):
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         table.to_csv(path, sep='\t', index=False, compression='infer', na_rep='')

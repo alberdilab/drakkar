@@ -142,6 +142,39 @@ class DeconvolveTest(unittest.TestCase):
             self.assertGreater(row['r_squared'], .9)
             self.assertLess(abs(row['sum_weights'] - 1), .05)
         self.assertLess(samples.loc['unseen', 'sum_weights'], .85)
+        self.assertEqual(samples.loc['unseen', 'status'], 'ok')
+        for name in mixtures:
+            self.assertEqual(samples.loc[name, 'status'], 'ok')
+
+    def test_noise_and_cli_fit_thresholds(self):
+        values = self.rng.uniform(0, 1.5, 400)
+        family, species = self._sample('noise', np.r_[values, np.zeros(80)])
+        samples, proportions = self._run([(family, species)])
+        row = samples.iloc[0]
+        print(f"  noise: status={row['status']}, residual={row['residual']:.4f}, "
+              f"r_squared={row['r_squared']:.4f}, sum_weights={row['sum_weights']:.4f}", file=sys.stderr)
+        self.assertEqual(row['status'], 'poor_fit')
+        self.assertTrue(np.isfinite(row[['sum_weights', 'residual', 'r_squared']].astype(float)).all())
+        self.assertTrue(pd.isna(row[['n_groups_present', 'dominant_proportion', 'effective_strains']]).all())
+        self.assertEqual(row['dominant_group'], '')
+        self.assertTrue(proportions.empty)
+        family, species = self._sample('fit', np.r_[self.matrix[:, 0], np.zeros(80)])
+        base = [sys.executable, str(SCRIPT), '--cluster', 'A', '--groups', str(self.groups),
+                '--profiles', str(self.profiles), '--families', str(family), '--species', str(species),
+                '--out-samples', str(self.path / 'cli_samples.tsv'),
+                '--out-proportions', str(self.path / 'cli_proportions.tsv')]
+        for options, status in [([], 'ok'), (['--min-sum-weights', '1.1'], 'poor_fit'),
+                                (['--max-sum-weights', '.9'], 'poor_fit'),
+                                (['--min-r-squared', '.99'], 'ok')]:
+            subprocess.run(base + options, check=True, capture_output=True, text=True)
+            self.assertEqual(pd.read_csv(self.path / 'cli_samples.tsv', sep='\t').iloc[0]['status'], status)
+        noisy = self.matrix[:, 0] + self.rng.normal(0, .05, 400)
+        family, species = self._sample('fit', np.r_[noisy, np.zeros(80)])
+        subprocess.run(base + ['--min-r-squared', '.999'], check=True, capture_output=True, text=True)
+        self.assertEqual(pd.read_csv(self.path / 'cli_samples.tsv', sep='\t').iloc[0]['status'], 'poor_fit')
+        for options in (['--min-r-squared', 'nan'], ['--min-sum-weights', '0'],
+                        ['--max-sum-weights', '.5']):
+            self.assertNotEqual(subprocess.run(base + options, capture_output=True).returncode, 0)
 
     def test_high_noise_dominant_and_deterministic(self):
         truth = np.array([.7, .3, 0, 0])
@@ -171,12 +204,13 @@ class DeconvolveTest(unittest.TestCase):
         status = samples.set_index('sample')['status']
         self.assertEqual(status.to_dict(), {'absent': 'not_detected', 'few': 'too_few_informative',
                                             'missing': 'not_detected', 'shallow': 'low_depth',
-                                            'zero': 'ok'})
+                                            'zero': 'poor_fit'})
         self.assertEqual(samples.set_index('sample').loc['few', 'n_informative'], 20)
         zero = samples.set_index('sample').loc['zero']
-        self.assertEqual((zero['sum_weights'], zero['residual'], zero['n_groups_present']), (0, 0, 0))
+        self.assertEqual((zero['sum_weights'], zero['residual']), (0, 0))
+        self.assertTrue(np.isnan(zero['n_groups_present']))
         self.assertTrue(np.isnan(zero['r_squared']))
-        self.assertTrue(proportions['weight'].eq(0).all())
+        self.assertTrue(proportions.empty)
         self._write_groups(['g0'])
         one, one_proportions = self._run([paths[3]])
         self.assertEqual(one.iloc[0]['status'], 'single_group')

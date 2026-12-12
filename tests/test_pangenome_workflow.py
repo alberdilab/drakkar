@@ -247,12 +247,17 @@ class WorkflowTest(unittest.TestCase):
             for field in ('input:', 'output:', 'log:', 'threads:', 'mem_mb=', 'runtime='):
                 self.assertIn(field, block.group(0))
         for key in ('STRAIN_DISTANCE', 'STRAIN_MIN_CORE_DEPTH', 'STRAIN_MIN_PROPORTION',
-                    'STRAIN_MIN_INFORMATIVE', 'MODULE_MIN_COSENCE', 'MODULE_MIN_ADJACENT_FRACTION',
+                    'STRAIN_MIN_INFORMATIVE', 'STRAIN_MIN_R_SQUARED', 'STRAIN_MIN_SUM_WEIGHTS',
+                    'STRAIN_MAX_SUM_WEIGHTS', 'MODULE_MIN_COSENCE', 'MODULE_MIN_ADJACENT_FRACTION',
                     'MODULE_MIN_SIZE', 'MODULE_MAX_GAP_GENES'):
             self.assertNotIn(f'config.get("PANGENOME_{key}"', workflow[:guard])
             self.assertIn(f'config.get("PANGENOME_{key}"', strain)
             self.assertIn(f'("PANGENOME_{key}",', strain)
         self.assertIn('if not math.isfinite(value) or not valid:', strain)
+        for fragment in ('-1 <= PG_STRAIN_R_SQUARED < 1', 'PG_STRAIN_MIN_SUM > 0',
+                         'PG_STRAIN_MAX_SUM > PG_STRAIN_MIN_SUM', '--min-r-squared {params.r_squared}',
+                         '--min-sum-weights {params.min_sum}', '--max-sum-weights {params.max_sum}'):
+            self.assertIn(fragment, strain)
         self.assertIn('if PG_STRAINS and not PG_PROFILE:', workflow)
         self.assertIn('PANGENOME_STRAINS requires PANGENOME_PROFILE', workflow)
         self.assertNotRegex(strain, r'=\{[A-Z_]+\}')

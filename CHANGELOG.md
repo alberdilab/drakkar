@@ -48,6 +48,21 @@ This project tracks release notes here from this point forward.
 - Config-only settings `PANGENOME_ANNOTATE_CHUNKS` (default 32),
   `PANGENOME_BATCH_GENOMES` (default 60) and `PANGENOME_PROFILE_MIN_SAMPLES`
   (default 1).
+- Experimental strain layer, enabled with `--pangenome-strains` (requires
+  `--pangenome-profile`; also in `drakkar complete`): strain groups of the
+  reference genomes by full gene-content distance
+  (`--pangenome-strain-distance`, default 0.10), per-sample strain-group
+  proportions by non-negative least squares (`--pangenome-strain-min-core-depth`,
+  `--pangenome-strain-min-proportion`, `--pangenome-strain-min-informative`),
+  strain dominance, co-occurrence and mixing tables, and gene modules and
+  genomic islands. Results are under `profiling_pangenomes/final/strains/`
+  (`strain_groups.tsv`, `strain_samples.tsv`, `strain_proportions.tsv`,
+  `strain_dominance.tsv`, `strain_cooccurrence.tsv`, `strain_mixing.tsv`,
+  `gene_modules.tsv`, `gene_islands.tsv`, and per-cluster tables). Fit-quality
+  and module thresholds are config-only (`PANGENOME_STRAIN_MIN_R_SQUARED`,
+  `PANGENOME_STRAIN_MIN_SUM_WEIGHTS`, `PANGENOME_STRAIN_MAX_SUM_WEIGHTS`,
+  `PANGENOME_MODULE_*`). The method is experimental and not validated against
+  ground truth beyond simulated mixtures and first real-data checks.
 - Each pangenome batch job now logs timestamped lines for every stage.
 - Documentation of the pangenome workflow, its options, outputs and
   interpretation caveats, and an operations note on resources and reruns.
