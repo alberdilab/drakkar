@@ -239,7 +239,7 @@ class WorkflowTest(unittest.TestCase):
         snake = (ROOT/'Snakefile').read_text()
         guard = workflow.index('if PG_STRAINS:')
         strain = workflow[guard:]
-        for name in ('pg_strain_cluster_tables', 'pg_strain_groups', 'pg_gene_modules_cluster',
+        for name in ('pg_strain_groups', 'pg_gene_modules_cluster',
                      'pg_strain_deconvolve', 'pg_strain_merge', 'pg_strain_cooccurrence'):
             block = re.search(rf'^    rule {name}:.*?(?=^    rule |\Z)', strain, re.M | re.S)
             self.assertIsNotNone(block, name)
@@ -266,3 +266,32 @@ class WorkflowTest(unittest.TestCase):
         for name in ('strain_groups', 'strain_samples', 'strain_proportions', 'strain_dominance',
                      'strain_cooccurrence', 'strain_mixing', 'gene_modules', 'gene_islands'):
             self.assertIn(name + '.tsv', target)
+
+    def test_batch_cluster_tables_are_not_rule_outputs(self):
+        workflow = (ROOT/'rules/profiling_pangenomes.smk').read_text()
+        self.assertNotRegex(workflow, r'(?m)^\s*rule pg_strain_cluster_tables\s*:')
+        blocks = re.split(r'^\s*(?:rule|checkpoint)\s+(\w+)\s*:', workflow, flags=re.M)
+        for name, block in zip(blocks[1::2], blocks[2::2]):
+            if name == 'pg_families_batch':
+                continue
+            output = re.search(r'^\s*output\s*:(.*?)(?=^\s*\w+\s*:|\Z)', block, re.M | re.S)
+            if output:
+                self.assertNotRegex(output.group(1), r'PG_CLUSTER_DIR|clusters/\{+[^}/]+\}+/')
+
+    def test_strain_cluster_table_dependencies_and_checks(self):
+        workflow = (ROOT/'rules/profiling_pangenomes.smk').read_text()
+        for name, tables in (('pg_strain_groups', ('matrix', 'families')),
+                             ('pg_gene_modules_cluster', ('matrix', 'families', 'genes')),
+                             ('pg_strain_deconvolve', ())):
+            block = re.search(rf'^    rule {name}:.*?(?=^    rule |\Z)', workflow, re.M | re.S).group(0)
+            inputs = block.split('input:', 1)[1].split('output:', 1)[0]
+            self.assertIn('batch=pg_strain_batch', inputs)
+            self.assertNotRegex(inputs, r'PG_CLUSTER_DIR|clusters/\{+[^}/]+\}+/')
+            shell = block.split('shell:', 1)[1]
+            self.assertNotRegex(shell, r'test\s+-f[^\n]*&&')
+            if tables:
+                for table in tables:
+                    self.assertIn(f'{{params.{table}:q}}', shell.split('; do', 1)[0])
+                self.assertIn('if [ ! -s "$f" ]; then', shell)
+                self.assertIn('ERROR: missing or empty pangenome table $f', shell)
+                self.assertIn('exit 1; fi; done', shell)

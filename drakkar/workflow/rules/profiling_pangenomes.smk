@@ -819,31 +819,8 @@ if PG_STRAINS:
         return [f"{PG_STRAIN_DIR}/{cluster}/{name}" for cluster in pg_strain_clusters(wildcards)
                 for name in ('groups.tsv', 'strain_samples.tsv', 'strain_proportions.tsv', 'modules.tsv', 'islands.tsv')]
 
-    rule pg_strain_cluster_tables:
-        input: pg_strain_batch
-        output:
-            matrix=f"{PG_CLUSTER_DIR}/{{cluster}}/matrix.tsv",
-            families=f"{PG_CLUSTER_DIR}/{{cluster}}/families.tsv",
-            genes=f"{PG_CLUSTER_DIR}/{{cluster}}/genes.tsv"
-        wildcard_constraints: cluster="C[A-Za-z0-9_]+"
-        log: f"{OUTPUT_DIR}/profiling_pangenomes/logs/strain_tables_{{cluster}}.log"
-        threads: 1
-        resources:
-            mem_mb=lambda wildcards, input, attempt: cap_mem_mb(1024 * 2 ** (attempt - 1)),
-            runtime=lambda wildcards, input, attempt: cap_runtime(15 * 2 ** (attempt - 1))
-        localrule: True
-        shell:
-            """
-            mkdir -p $(dirname {log:q})
-            test -f {output.matrix:q} && test -f {output.families:q} && test -f {output.genes:q} > {log:q} 2>&1
-            touch {output.matrix:q} {output.families:q} {output.genes:q}
-            """
-
     rule pg_strain_groups:
-        input:
-            matrix=f"{PG_CLUSTER_DIR}/{{cluster}}/matrix.tsv",
-            families=f"{PG_CLUSTER_DIR}/{{cluster}}/families.tsv",
-            batch=pg_strain_batch
+        input: batch=pg_strain_batch
         output:
             groups=f"{PG_STRAIN_DIR}/{{cluster}}/groups.tsv",
             profiles=f"{PG_STRAIN_DIR}/{{cluster}}/group_profiles.tsv.xz",
@@ -856,11 +833,12 @@ if PG_STRAINS:
             distance=PG_STRAIN_DISTANCE
         threads: 1
         resources:
-            mem_mb=lambda wildcards, input, attempt: cap_mem_mb(max(2048, int(input.size_mb * 20)) * 2 ** (attempt - 1)),
-            runtime=lambda wildcards, input, attempt: cap_runtime(max(15, int(input.size_mb * 0.3)) * 2 ** (attempt - 1))
+            mem_mb=lambda wildcards, input, attempt: cap_mem_mb(4096 * 2 ** (attempt - 1)),
+            runtime=lambda wildcards, input, attempt: cap_runtime(30 * 2 ** (attempt - 1))
         conda: f"{PACKAGE_DIR}/workflow/envs/pangenome.yaml"
         shell:
             """
+            for f in {params.matrix:q} {params.families:q}; do if [ ! -s "$f" ]; then echo "ERROR: missing or empty pangenome table $f (rerun the pangenome batch of this cluster)" >&2; exit 1; fi; done
             mkdir -p $(dirname {output.groups:q}) $(dirname {log:q})
             ${{CONDA_PREFIX}}/bin/python {params.script:q} --matrix {params.matrix:q} --families {params.families:q} --cluster {wildcards.cluster:q} --max-distance {params.distance} --out-groups {output.groups:q}.tmp --out-profiles {output.profiles:q}.tmp.xz --out-distances {output.distances:q}.tmp.xz > {log:q} 2>&1
             mv {output.groups:q}.tmp {output.groups:q}
@@ -869,9 +847,7 @@ if PG_STRAINS:
             """
 
     rule pg_gene_modules_cluster:
-        input:
-            matrix=f"{PG_CLUSTER_DIR}/{{cluster}}/matrix.tsv", families=f"{PG_CLUSTER_DIR}/{{cluster}}/families.tsv",
-            genes=f"{PG_CLUSTER_DIR}/{{cluster}}/genes.tsv", batch=pg_strain_batch, proteins=pg_strain_proteins
+        input: batch=pg_strain_batch, proteins=pg_strain_proteins
         output:
             modules=f"{PG_STRAIN_DIR}/{{cluster}}/modules.tsv", islands=f"{PG_STRAIN_DIR}/{{cluster}}/islands.tsv",
             coords=temp(f"{PG_STRAIN_DIR}/{{cluster}}/coords.tsv")
@@ -884,11 +860,12 @@ if PG_STRAINS:
             cosence=PG_MODULE_COSENCE, adjacent=PG_MODULE_ADJACENT, size=PG_MODULE_SIZE, gap=PG_MODULE_GAP
         threads: 1
         resources:
-            mem_mb=lambda wildcards, input, attempt: cap_mem_mb(max(4096, int(input.size_mb * 30)) * 2 ** (attempt - 1)),
-            runtime=lambda wildcards, input, attempt: cap_runtime(max(30, int(input.size_mb * 0.5)) * 2 ** (attempt - 1))
+            mem_mb=lambda wildcards, input, attempt: cap_mem_mb(8192 * 2 ** (attempt - 1)),
+            runtime=lambda wildcards, input, attempt: cap_runtime(60 * 2 ** (attempt - 1))
         conda: f"{PACKAGE_DIR}/workflow/envs/pangenome.yaml"
         shell:
             """
+            for f in {params.matrix:q} {params.families:q} {params.genes:q}; do if [ ! -s "$f" ]; then echo "ERROR: missing or empty pangenome table $f (rerun the pangenome batch of this cluster)" >&2; exit 1; fi; done
             mkdir -p $(dirname {output.modules:q}) $(dirname {log:q})
             ${{CONDA_PREFIX}}/bin/python -c 'import json, subprocess, sys; subprocess.run([sys.executable, sys.argv[1], "coords", "--faa", *json.loads(sys.argv[2]), "--out", sys.argv[3]], check=True)' {params.graph:q} {params.proteins:q} {output.coords:q}.tmp > {log:q} 2>&1
             ${{CONDA_PREFIX}}/bin/python {params.script:q} --genes {params.genes:q} --matrix {params.matrix:q} --families {params.families:q} --coords {output.coords:q}.tmp --cluster {wildcards.cluster:q} --out-modules {output.modules:q}.tmp --out-islands {output.islands:q}.tmp --min-cosence {params.cosence} --min-adjacent-fraction {params.adjacent} --min-module-size {params.size} --max-gap-genes {params.gap} >> {log:q} 2>&1
@@ -900,7 +877,7 @@ if PG_STRAINS:
     rule pg_strain_deconvolve:
         input:
             groups=f"{PG_STRAIN_DIR}/{{cluster}}/groups.tsv", profiles=f"{PG_STRAIN_DIR}/{{cluster}}/group_profiles.tsv.xz",
-            families=PG_FAMILY_FILES, species=PG_SPECIES_FILES
+            families=PG_FAMILY_FILES, species=PG_SPECIES_FILES, batch=pg_strain_batch
         output:
             samples=f"{PG_STRAIN_DIR}/{{cluster}}/strain_samples.tsv", proportions=f"{PG_STRAIN_DIR}/{{cluster}}/strain_proportions.tsv"
         wildcard_constraints: cluster="C[A-Za-z0-9_]+"
