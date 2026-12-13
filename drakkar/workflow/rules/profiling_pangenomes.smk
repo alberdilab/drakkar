@@ -263,8 +263,8 @@ if PG_PROFILE:
         params: module=str(config["MMSEQS2_MODULE"]), identity=PG_NR_IDENTITY
         threads: 8
         resources:
-            mem_mb=lambda wildcards, input, attempt: cap_mem_mb(max(8192, int(input.size_mb * 12)) * 2 ** (attempt - 1)),
-            runtime=lambda wildcards, input, attempt: cap_runtime(max(30, int(input.size_mb * 0.2)) * 2 ** (attempt - 1))
+            mem_mb=lambda wildcards, input, attempt: cap_mem_mb(max(4096, int(input.size_mb * 6)) * 2 ** (attempt - 1)),
+            runtime=lambda wildcards, input, attempt: cap_runtime(max(20, int(input.size_mb * 0.05)) * 2 ** (attempt - 1))
         shell:
             r"""
             mkdir -p $(dirname {output:q}) $(dirname {log:q})
@@ -361,7 +361,7 @@ if PG_PROFILE:
             max_divergence=f"{1 - PG_MIN_READ_IDENTITY:.8g}"
         threads: 16
         resources:
-            mem_mb=lambda wildcards, input, attempt: cap_mem_mb(16384 * 2 ** (attempt - 1)),
+            mem_mb=lambda wildcards, input, attempt: cap_mem_mb(12288 * 2 ** (attempt - 1)),
             runtime=lambda wildcards, input, attempt: cap_runtime(max(15, int(input.size_mb / 20)) * 2 ** (attempt - 1))
         shell:
             """
@@ -833,8 +833,8 @@ if PG_STRAINS:
             distance=PG_STRAIN_DISTANCE
         threads: 1
         resources:
-            mem_mb=lambda wildcards, input, attempt: cap_mem_mb(4096 * 2 ** (attempt - 1)),
-            runtime=lambda wildcards, input, attempt: cap_runtime(30 * 2 ** (attempt - 1))
+            mem_mb=lambda wildcards, input, attempt: cap_mem_mb(2048 * 2 ** (attempt - 1)),
+            runtime=lambda wildcards, input, attempt: cap_runtime(15 * 2 ** (attempt - 1))
         conda: f"{PACKAGE_DIR}/workflow/envs/pangenome.yaml"
         shell:
             """
@@ -860,8 +860,8 @@ if PG_STRAINS:
             cosence=PG_MODULE_COSENCE, adjacent=PG_MODULE_ADJACENT, size=PG_MODULE_SIZE, gap=PG_MODULE_GAP
         threads: 1
         resources:
-            mem_mb=lambda wildcards, input, attempt: cap_mem_mb(8192 * 2 ** (attempt - 1)),
-            runtime=lambda wildcards, input, attempt: cap_runtime(60 * 2 ** (attempt - 1))
+            mem_mb=lambda wildcards, input, attempt: cap_mem_mb(4096 * 2 ** (attempt - 1)),
+            runtime=lambda wildcards, input, attempt: cap_runtime(30 * 2 ** (attempt - 1))
         conda: f"{PACKAGE_DIR}/workflow/envs/pangenome.yaml"
         shell:
             """

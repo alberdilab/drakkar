@@ -151,7 +151,7 @@ class WorkflowTest(unittest.TestCase):
                 ('pg_index', ('cap_mem_mb(max(8192, int(input.size_mb * 4)) * 2 ** (attempt - 1))',
                               'cap_runtime(max(30, int(input.size_mb * 0.03)) * 2 ** (attempt - 1))',
                               'trap \'rm -rf "$tmp"\' EXIT TERM')),
-                ('pg_map', ('cap_mem_mb(16384 * 2 ** (attempt - 1))',)),
+                ('pg_map', ('cap_mem_mb(12288 * 2 ** (attempt - 1))',)),
                 ('pg_profile_sample', ('--core-min-frequency {params.core_min_frequency}',
                                        '--min-short-breadth {params.min_short_breadth}'))):
             block = re.search(rf'^    rule {name}:.*?(?=^    rule |^# PANGENOME_ANNOTATE|\Z)', workflow, re.M | re.S).group(0)
