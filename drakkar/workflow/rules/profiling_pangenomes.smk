@@ -260,7 +260,7 @@ if PG_PROFILE:
         input: f"{PG_CATALOGUE_DIR}/genes_all.fna"
         output: f"{PG_CATALOGUE_DIR}/nr_cluster.tsv"
         log: f"{OUTPUT_DIR}/profiling_pangenomes/logs/catalogue_linclust.log"
-        params: module=str(config["MMSEQS2_MODULE"]), identity=PG_NR_IDENTITY
+        params: module=str(config["MMSEQS2_MODULE"]), identity=PG_NR_IDENTITY, scratch=f"{PACKAGE_DIR}/workflow/scripts/local_scratch.sh"
         threads: 8
         resources:
             mem_mb=lambda wildcards, input, attempt: cap_mem_mb(max(4096, int(input.size_mb * 6)) * 2 ** (attempt - 1)),
@@ -268,11 +268,13 @@ if PG_PROFILE:
         shell:
             r"""
             mkdir -p $(dirname {output:q}) $(dirname {log:q})
-            tmp=$(mktemp -d "$(dirname {output:q})/linclust.XXXXXX")
-            trap 'rm -rf "$tmp"' EXIT
+            # Work on node-local disk; only the cluster table goes back to NFS.
+            source {params.scratch:q}
+            drakkar_scratch_init
+            tmp=$DRAKKAR_SCRATCH_DIR
             module purge
             module load {params.module}
-            mmseqs easy-linclust {input:q} "$tmp/nr" "$tmp/work" --min-seq-id {params.identity} -c 0.9 --cov-mode 1 --threads {threads} > {log:q} 2>&1
+            mmseqs easy-linclust {input:q} "$tmp/nr" "$tmp/work" --remove-tmp-files 1 --min-seq-id {params.identity} -c 0.9 --cov-mode 1 --threads {threads} > {log:q} 2>&1
             mv "$tmp/nr_cluster.tsv" {output:q}.tmp
             mv {output:q}.tmp {output:q}
             """
@@ -616,7 +618,7 @@ if PG_ANNOTATE:
             output: PG_KEGG_CHUNK_TABLE
             wildcard_constraints: chunk="[0-9]{3}"
             log: f"{OUTPUT_DIR}/profiling_pangenomes/logs/annotate_kegg.{{chunk}}.log"
-            params: hmmer_module=PG_HMMER_MODULE, db=PG_KEGG_DB, faa=PG_CHUNK_FASTA
+            params: hmmer_module=PG_HMMER_MODULE, db=PG_KEGG_DB, faa=PG_CHUNK_FASTA, scratch=f"{PACKAGE_DIR}/workflow/scripts/local_scratch.sh"
             threads: 4
             resources:
                 mem_mb=lambda wildcards, attempt: cap_mem_mb(4096 * 2 ** (attempt - 1)),
@@ -627,7 +629,10 @@ if PG_ANNOTATE:
                 if [ -s {params.faa:q} ]; then
                     module purge
                     module load {params.hmmer_module}
-                    hmmscan --cpu {threads} -o /dev/null --tblout {output:q}.tmp -E 10 --domE 10 --noali {params.db:q} {params.faa:q} > {log:q} 2>&1
+                    source {params.scratch:q}
+                    drakkar_scratch_init
+                    db=$(drakkar_stage_hmm {params.db:q})
+                    hmmscan --cpu {threads} -o /dev/null --tblout {output:q}.tmp -E 10 --domE 10 --noali "$db" {params.faa:q} > {log:q} 2>&1
                 else
                     : > {output:q}.tmp
                     : > {log:q}
@@ -656,7 +661,7 @@ if PG_ANNOTATE:
             output: PG_PFAM_CHUNK_TABLE
             wildcard_constraints: chunk="[0-9]{3}"
             log: f"{OUTPUT_DIR}/profiling_pangenomes/logs/annotate_pfam.{{chunk}}.log"
-            params: hmmer_module=PG_HMMER_MODULE, db=PG_PFAM_DB, faa=PG_CHUNK_FASTA
+            params: hmmer_module=PG_HMMER_MODULE, db=PG_PFAM_DB, faa=PG_CHUNK_FASTA, scratch=f"{PACKAGE_DIR}/workflow/scripts/local_scratch.sh"
             threads: 4
             resources:
                 mem_mb=lambda wildcards, attempt: cap_mem_mb(2048 * 2 ** (attempt - 1)),
@@ -667,7 +672,10 @@ if PG_ANNOTATE:
                 if [ -s {params.faa:q} ]; then
                     module purge
                     module load {params.hmmer_module}
-                    hmmscan --cpu {threads} -o /dev/null --tblout {output:q}.tmp --cut_ga --noali {params.db:q} {params.faa:q} > {log:q} 2>&1
+                    source {params.scratch:q}
+                    drakkar_scratch_init
+                    db=$(drakkar_stage_hmm {params.db:q})
+                    hmmscan --cpu {threads} -o /dev/null --tblout {output:q}.tmp --cut_ga --noali "$db" {params.faa:q} > {log:q} 2>&1
                 else
                     : > {output:q}.tmp
                     : > {log:q}

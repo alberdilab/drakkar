@@ -274,7 +274,8 @@ rule kegg:
         tsv=f"{OUTPUT_DIR}/annotating/kegg/{{mag}}.tsv"
     params:
         hmmer_module={HMMER_MODULE},
-        db={KEGG_DB}
+        db={KEGG_DB},
+        scratch=f"{PACKAGE_DIR}/workflow/scripts/local_scratch.sh"
     resources:
         mem_mb=lambda wildcards, input, attempt: cap_mem_mb(max(8*1024, int(input.size_mb * 1024 * 4)) * 2 ** (attempt - 1)),
         runtime=lambda wildcards, input, attempt: cap_runtime(max(10, int(input.size_mb * 60)) * 2 ** (attempt - 1))
@@ -287,7 +288,11 @@ rule kegg:
         # KOfam acceptance is based on the per-model score cutoffs in ko_list.
         # Keep HMMER's permissive reporting boundary here so a hit is not lost
         # before merge_gene_annotations.py can apply its model-specific cutoff.
-        hmmscan -o {output.txt} --tblout {output.tsv} -E 10 --domE 10 --noali {params.db} {input}
+        # Search a node-local copy of the pressed library, not the NFS one.
+        source {params.scratch}
+        drakkar_scratch_init
+        db=$(drakkar_stage_hmm {params.db})
+        hmmscan -o {output.txt} --tblout {output.tsv} -E 10 --domE 10 --noali "$db" {input}
         """
 
 rule select_kegg:
@@ -355,7 +360,8 @@ rule pfam:
         tsv=f"{OUTPUT_DIR}/annotating/pfam/{{mag}}.tsv"
     params:
         hmmer_module={HMMER_MODULE},
-        db={PFAM_DB}
+        db={PFAM_DB},
+        scratch=f"{PACKAGE_DIR}/workflow/scripts/local_scratch.sh"
     threads:
         1
     resources:
@@ -366,7 +372,10 @@ rule pfam:
         """
         module purge
         module load {params.hmmer_module}
-        hmmscan -o {output.txt} --tblout {output.tsv} --cut_ga --noali {params.db} {input}
+        source {params.scratch}
+        drakkar_scratch_init
+        db=$(drakkar_stage_hmm {params.db})
+        hmmscan -o {output.txt} --tblout {output.tsv} --cut_ga --noali "$db" {input}
         """
 
 rule ncbifam:
@@ -376,7 +385,8 @@ rule ncbifam:
         f"{OUTPUT_DIR}/annotating/ncbifam/{{mag}}.tblout"
     params:
         hmmer_module={HMMER_MODULE},
-        db={NCBIFAM_DB}
+        db={NCBIFAM_DB},
+        scratch=f"{PACKAGE_DIR}/workflow/scripts/local_scratch.sh"
     threads:
         1
     resources:
@@ -392,12 +402,15 @@ rule ncbifam:
         # accepted sequence and domain must clear its model's native TC1/TC2.
         # A profile without TC values makes HMMER fail; there is deliberately
         # no generic E-value fallback.
+        source {params.scratch}
+        drakkar_scratch_init
+        db=$(drakkar_stage_hmm {params.db:q})
         hmmscan \
             -o /dev/null \
             --domtblout {output:q} \
             --cut_tc \
             --noali \
-            {params.db:q} \
+            "$db" \
             {input:q}
         """
 
@@ -408,7 +421,8 @@ rule tigrfam:
         f"{OUTPUT_DIR}/annotating/tigrfam/{{mag}}.tblout"
     params:
         hmmer_module={HMMER_MODULE},
-        db={TIGRFAM_DB}
+        db={TIGRFAM_DB},
+        scratch=f"{PACKAGE_DIR}/workflow/scripts/local_scratch.sh"
     threads:
         1
     resources:
@@ -423,12 +437,15 @@ rule tigrfam:
         # Legacy TIGRFAM and versioned NCBIfam are separate identifier
         # namespaces. Search the complete legacy library with its native TC1/TC2
         # cutoffs and retain every accepted profile/gene pair for projection.
+        source {params.scratch}
+        drakkar_scratch_init
+        db=$(drakkar_stage_hmm {params.db:q})
         hmmscan \
             -o /dev/null \
             --domtblout {output:q} \
             --cut_tc \
             --noali \
-            {params.db:q} \
+            "$db" \
             {input:q}
         """
 
@@ -440,7 +457,7 @@ rule vfdb:
     params:
         mmseqs2_module={MMSEQS2_MODULE},
         db={VFDB_DB},
-        tmp=f"{OUTPUT_DIR}/annotating/vfdb/{{mag}}"
+        scratch=f"{PACKAGE_DIR}/workflow/scripts/local_scratch.sh"
     threads:
         1
     resources:
@@ -451,7 +468,11 @@ rule vfdb:
         """
         module purge
         module load {params.mmseqs2_module}
-        mmseqs easy-search {input} {params.db} {output} {params.tmp} \
+        source {params.scratch}
+        drakkar_scratch_init
+        db=$(drakkar_stage_mmseqs_db {params.db})
+        mkdir "$DRAKKAR_SCRATCH_DIR/tmp"
+        mmseqs easy-search {input} "$db" {output} "$DRAKKAR_SCRATCH_DIR/tmp" --remove-tmp-files 1 \
             --format-output query,target,pident,alnlen,mismatch,gapopen,qstart,qend,tstart,tend,evalue,bits,qlen,tlen,qcov,tcov
         """
 

@@ -16,6 +16,14 @@ def progress(message):
     print(f"[{datetime.now():%Y-%m-%d %H:%M:%S}] {message}", flush=True)
 
 
+def scratch_root():
+    """Node-local scratch (same order as local_scratch.sh); never $TMPDIR, which may be NFS."""
+    for d in (os.environ.get('DRAKKAR_SCRATCH'), os.environ.get('SLURM_TMPDIR'), '/tmp', '/dev/shm'):
+        if d and os.path.isdir(d) and os.access(d, os.W_OK):
+            return d
+    raise RuntimeError('no writable local scratch directory')
+
+
 def main():
     batch_start = time.monotonic()
     p = argparse.ArgumentParser(description=__doc__)
@@ -37,7 +45,7 @@ def main():
     names = batches.loc[a.batch, 'clusters'].split(',')
     done = Path(a.done)
     done.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix='pg_', dir=os.environ.get('TMPDIR')) as tmp:
+    with tempfile.TemporaryDirectory(prefix='pg_', dir=scratch_root()) as tmp:
         tmp = Path(tmp)
         for cluster in names:
             dest = Path(a.output) / cluster
@@ -82,7 +90,7 @@ def main():
                     def script(name, *args):
                         run([sys.executable, scripts / ('pg_' + name + '.py'), *args])
                     started = start('mmseqs')
-                    run([a.mmseqs, 'easy-cluster', combined, work / 'mmseqs', work / 'mmseqs_tmp', '--min-seq-id', a.identity, '-c', a.coverage, '--cov-mode', a.cov_mode, '-s', a.sensitivity, '--threads', a.threads, '--split-memory-limit', str(int(a.memory_mb * 0.7)) + 'M'])
+                    run([a.mmseqs, 'easy-cluster', combined, work / 'mmseqs', work / 'mmseqs_tmp', '--remove-tmp-files', 1, '--min-seq-id', a.identity, '-c', a.coverage, '--cov-mode', a.cov_mode, '-s', a.sensitivity, '--threads', a.threads, '--split-memory-limit', str(int(a.memory_mb * 0.7)) + 'M'])
                     finish('mmseqs', started)
                     common = ['--cluster', cluster, '--genomes', work / 'genomes.txt', '--out-families', work / 'raw.tsv', '--out-matrix', work / 'matrix.tsv', '--out-genes', work / 'genes.tsv']
                     started = start('build families')

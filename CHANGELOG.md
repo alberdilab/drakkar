@@ -4,6 +4,8 @@ This project tracks release notes here from this point forward.
 
 ## [Unreleased]
 
+## [2.7.0] - 2026-12-15
+
 ### Added
 
 - `drakkar profiling -t pangenomes` and `drakkar complete -t pangenomes` now
@@ -79,6 +81,15 @@ This project tracks release notes here from this point forward.
 - Short copy and table-splitting rules (`rename_bins`, `move_metadata`,
   `split_coverm`) now run as local rules instead of Slurm jobs, and the slurm
   profile sets `local-cores: 4` to cap their concurrency on the login node.
+- `hmmscan` and MMseqs2 no longer read databases or write temporary files on the
+  shared (NFS) filesystem, which overloaded the Isilon storage. The KEGG, Pfam,
+  NCBIfam and TIGRFAM `hmmscan` rules (including the pangenome chunks) search a
+  copy of the pressed library staged on node-local disk, and the VFDB search,
+  the catalogue `linclust`, the pangenome `easy-cluster` and the VFDB
+  `createindex` use local temporary folders with `--remove-tmp-files 1`. The
+  scratch root is the first usable of `$DRAKKAR_SCRATCH`, `$SLURM_TMPDIR`,
+  `/tmp` and `/dev/shm`; `$TMPDIR` is ignored because it may point at shared
+  storage. Staged copies are removed when the job ends.
 
 ### Fixed
 

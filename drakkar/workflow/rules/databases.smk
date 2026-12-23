@@ -270,8 +270,10 @@ if DATABASE_NAME == "vfdb":
             module purge
             module load {params.mmseqs2_module}
             mmseqs createdb "{params.fasta}" "{params.db}"
-            mmseqs createindex "{params.db}" "{params.tmp}"
-            rm -rf "{params.tmp}"
+            # Build the index with node-local temp files.
+            source "{params.package_dir}/workflow/scripts/local_scratch.sh"
+            drakkar_scratch_init
+            mmseqs createindex "{params.db}" "$DRAKKAR_SCRATCH_DIR/tmp" --remove-tmp-files 1
             touch {output}
             """
 
