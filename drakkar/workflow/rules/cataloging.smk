@@ -792,10 +792,8 @@ rule rename_bins:
         lambda wildcards: get_bin_fna_sep(wildcards)
     output:
         f"{OUTPUT_DIR}/cataloging/final/{{assembly}}/{{assembly}}_bin_{{bin_id}}.fa"
+    localrule: True
     threads: 1
-    resources:
-        mem_mb=lambda wildcards, input, attempt: cap_mem_mb(max(1*1024, int(input.size_mb * 10)) * 2 ** (attempt - 1)),
-        runtime=lambda wildcards, input, attempt: cap_runtime(max(2, int(input.size_mb)) * 2 ** (attempt - 1))
     message: "Copying bin {wildcards.bin_id} from assembly {wildcards.assembly}..."
     shell:
         """
@@ -807,10 +805,8 @@ rule move_metadata:
         f"{OUTPUT_DIR}/cataloging/binette/{{assembly}}/final_bins_quality_reports.tsv"
     output:
         f"{OUTPUT_DIR}/cataloging/final/{{assembly}}.tsv"
+    localrule: True
     threads: 1
-    resources:
-        mem_mb=lambda wildcards, input, attempt: cap_mem_mb(8*1024 * 2 ** (attempt - 1)),
-        runtime=lambda wildcards, input, attempt: cap_runtime(10 * 2 ** (attempt - 1))
     message: "Exporting bin metadata from assembly {wildcards.assembly}..."
     shell:
         """

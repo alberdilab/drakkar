@@ -1,5 +1,6 @@
 executor: slurm
 jobs: 100
+local-cores: 4
 latency-wait: 300
 use-conda: true
 rerun-incomplete: true

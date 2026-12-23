@@ -76,6 +76,9 @@ This project tracks release notes here from this point forward.
 - The pangenome workflow was rebuilt from scratch and the draft pangenome
   workflow was removed.
 - Resource requests of the pangenome rules were right-sized from measured runs.
+- Short copy and table-splitting rules (`rename_bins`, `move_metadata`,
+  `split_coverm`) now run as local rules instead of Slurm jobs, and the slurm
+  profile sets `local-cores: 4` to cap their concurrency on the login node.
 
 ### Fixed
 

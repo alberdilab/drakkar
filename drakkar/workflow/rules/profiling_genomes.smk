@@ -416,12 +416,10 @@ rule split_coverm:
     output:
         counts=f"{OUTPUT_DIR}/profiling_genomes/final/counts.tsv",
         breadth=f"{OUTPUT_DIR}/profiling_genomes/final/bases.tsv"
+    localrule: True
     params:
         package_dir={PACKAGE_DIR}
     threads: 1
-    resources:
-        mem_mb = cap_mem_mb(1*1024),
-        runtime = cap_runtime(5)
     message: "Generating count and breadth files..."
     shell:
         """
